@@ -14,9 +14,9 @@ namespace Feather.GraphQL.Linq.Providers.Tests;
 /// field is marked. That is the whole of the ceremony.
 /// </para>
 /// <para>
-/// Both forms live side by side here, as they would in a service: a chain the service's own
-/// public method runs, and a document the compiler implements. They reach the client the same
-/// way, through the one member the type marked.
+/// Both ways of running a chain live side by side here, as they would in a service: one the
+/// service's own public method runs, and one a caller applies the terminal to. They reach the
+/// client the same way, through the one member the type marked.
 /// </para>
 /// </remarks>
 public partial class CountryService(HttpClient client)
@@ -24,9 +24,12 @@ public partial class CountryService(HttpClient client)
     [GraphQLQueryAcceptor]
     private readonly HttpClient _client = client;
 
+    [GraphQLQuery]
+    private IQueryable<Person> Everyone() => GraphQLQueryable.For<Person>("people");
+
     /// <summary>No client parameter, and no mention of one: the type holds it.</summary>
-    [GraphQLQuery("query { people { name age } }")]
-    public partial Task<Person[]> AllAsync(CancellationToken cancellationToken = default);
+    public Task<Person[]> AllAsync(CancellationToken cancellationToken = default)
+        => Everyone().ToArrayAsync(cancellationToken);
 
     [GraphQLQuery]
     private IQueryable<Person> OlderThan(int min)
@@ -48,8 +51,12 @@ public partial class FieldAcceptorQueries
 
     public FieldAcceptorQueries(HttpClient client) => _client = client;
 
-    [GraphQLQuery("query { people { name age } }")]
-    public partial Task<Person[]> AllAsync(CancellationToken cancellationToken = default);
+    [GraphQLQuery]
+    private IQueryable<Person> Everyone() => GraphQLQueryable.For<Person>("people");
+
+    /// <summary>A chain the type runs itself, so the terminal is applied inside it.</summary>
+    public Task<Person[]> AllAsync(CancellationToken cancellationToken = default)
+        => Everyone().ToArrayAsync(cancellationToken);
 
     [GraphQLQuery]
     internal IQueryable<Person> OlderThan(int min)
@@ -62,8 +69,12 @@ public partial class PropertyAcceptorQueries(HttpClient client)
     [GraphQLQueryAcceptor]
     internal HttpClient Client { get; } = client;
 
-    [GraphQLQuery("query { people { name age } }")]
-    public partial Task<Person[]> AllAsync(CancellationToken cancellationToken = default);
+    [GraphQLQuery]
+    private IQueryable<Person> Everyone() => GraphQLQueryable.For<Person>("people");
+
+    /// <summary>A chain the type runs itself, so the terminal is applied inside it.</summary>
+    public Task<Person[]> AllAsync(CancellationToken cancellationToken = default)
+        => Everyone().ToArrayAsync(cancellationToken);
 
     [GraphQLQuery]
     internal IQueryable<Person> OlderThan(int min)
@@ -83,8 +94,11 @@ public static partial class StaticFieldQueries
     [GraphQLQueryAcceptor]
     internal static HttpClient Client = null!;
 
-    [GraphQLQuery("query { people { name age } }")]
-    public static partial Task<Person[]> AllAsync(CancellationToken cancellationToken = default);
+    [GraphQLQuery]
+    private static IQueryable<Person> Everyone() => GraphQLQueryable.For<Person>("people");
+
+    public static Task<Person[]> AllAsync(CancellationToken cancellationToken = default)
+        => Everyone().ToArrayAsync(cancellationToken);
 
     [GraphQLQuery]
     internal static IQueryable<Person> OlderThan(int min)
@@ -97,8 +111,11 @@ public static partial class StaticPropertyQueries
     [GraphQLQueryAcceptor]
     internal static HttpClient Client { get; set; } = null!;
 
-    [GraphQLQuery("query { people { name age } }")]
-    public static partial Task<Person[]> AllAsync(CancellationToken cancellationToken = default);
+    [GraphQLQuery]
+    private static IQueryable<Person> Everyone() => GraphQLQueryable.For<Person>("people");
+
+    public static Task<Person[]> AllAsync(CancellationToken cancellationToken = default)
+        => Everyone().ToArrayAsync(cancellationToken);
 
     [GraphQLQuery]
     internal static IQueryable<Person> OlderThan(int min)
@@ -114,8 +131,12 @@ public partial class InstanceOverStaticQueries
     [GraphQLQueryAcceptor]
     internal static HttpClient Client = null!;
 
-    [GraphQLQuery("query { people { name age } }")]
-    public partial Task<Person[]> AllAsync(CancellationToken cancellationToken = default);
+    [GraphQLQuery]
+    private IQueryable<Person> Everyone() => GraphQLQueryable.For<Person>("people");
+
+    /// <summary>A chain the type runs itself, so the terminal is applied inside it.</summary>
+    public Task<Person[]> AllAsync(CancellationToken cancellationToken = default)
+        => Everyone().ToArrayAsync(cancellationToken);
 
     [GraphQLQuery]
     internal IQueryable<Person> OlderThan(int min)
@@ -127,8 +148,8 @@ public partial class InstanceOverStaticQueries
 /// </summary>
 /// <remarks>
 /// Each supported way of holding that client — an instance field, an instance property, a static
-/// field or property, and a primary constructor assigning to a marked field — run end to end, in
-/// both forms. What is asserted is that the request went over that client: its handler is the
+/// field or property, and a primary constructor assigning to a marked field — run end to end, with
+/// the terminal applied inside the type and outside it. What is asserted is that the request went over that client: its handler is the
 /// one that recorded the body.
 /// </remarks>
 [TestFixture]
@@ -145,7 +166,7 @@ public class AcceptorTests
     // ---- a service with a primary constructor ------------------------------------------------
 
     [Test]
-    public async Task A_document_uses_the_client_its_type_was_built_with()
+    public async Task A_chain_the_service_runs_uses_the_client_its_type_was_built_with()
     {
         var handler = new StubHandler(Rows);
         var service = new CountryService(handler.Client());
@@ -164,7 +185,7 @@ public class AcceptorTests
     /// private query's call.
     /// </summary>
     [Test]
-    public async Task A_chain_the_service_runs_itself_uses_the_same_client()
+    public async Task A_filtered_chain_the_service_runs_uses_the_same_client()
     {
         var handler = new StubHandler(Rows);
         var service = new CountryService(handler.Client());
@@ -203,7 +224,7 @@ public class AcceptorTests
     // ---- an instance field -------------------------------------------------------------------
 
     [Test]
-    public async Task A_field_acceptor_carries_a_document()
+    public async Task A_field_acceptor_carries_a_chain_run_inside_the_type()
     {
         var handler = new StubHandler(Rows);
 
@@ -237,7 +258,7 @@ public class AcceptorTests
     // ---- an instance property ----------------------------------------------------------------
 
     [Test]
-    public async Task A_property_acceptor_carries_a_document()
+    public async Task A_property_acceptor_carries_a_chain_run_inside_the_type()
     {
         var handler = new StubHandler(Rows);
 
@@ -267,7 +288,7 @@ public class AcceptorTests
     // ---- static acceptors --------------------------------------------------------------------
 
     [Test]
-    public async Task A_static_field_acceptor_carries_a_document()
+    public async Task A_static_field_acceptor_carries_a_chain_run_inside_the_type()
     {
         var handler = new StubHandler(Rows);
         StaticFieldQueries.Client = handler.Client();
@@ -297,7 +318,7 @@ public class AcceptorTests
     }
 
     [Test]
-    public async Task A_static_property_acceptor_carries_a_document()
+    public async Task A_static_property_acceptor_carries_a_chain_run_inside_the_type()
     {
         var handler = new StubHandler(Rows);
         StaticPropertyQueries.Client = handler.Client();

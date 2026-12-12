@@ -53,6 +53,5 @@ public sealed class GraphQLTranslationException : NotSupportedException
         => new("FGQL020",
             "This chain was not compiled. A [GraphQLQuery] method is replaced at its call sites, "
             + "so reaching its body means the call was not one the compiler could see — a method "
-            + "group, a delegate, or a reflective call. Call the method directly, or write the "
-            + "query yourself and send it with SendGraphQLQueryAsync.");
+            + "group, a delegate, or a reflective call. Call the method directly.");
 }

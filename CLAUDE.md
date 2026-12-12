@@ -52,8 +52,8 @@ dotnet publish samples/Feather.GraphQL.PackageSmoke -c Release -r linux-x64 \
   the guard — it is outside the solution and stops `Directory.Build.props` at its own folder, so it
   sees only what the package provides.
 - **LINQ and HTTP meet only in `Feather.GraphQL.Linq.Providers.HttpClient`.** Nothing in
-  `src/Feather.GraphQL.Linq.Analyzers`, `src/Feather.GraphQL.Linq` or
-  `tests/Feather.GraphQL.Linq.Analyzers.Tests` may reference HTTP — not `HttpClient`, not
+  `src/Feather.GraphQL.Linq.Compiler`, `src/Feather.GraphQL.Linq.Analyzers`,
+  `src/Feather.GraphQL.Linq` or their test projects may reference HTTP — not `HttpClient`, not
   `Feather.GraphQL.Http`, not the provider, not even the SDK's implicit `System.Net.Http` using,
   which each of them removes. Generated code hands a query to the declaring type's
   `[GraphQLQueryAcceptor]` by calling `SendGraphQLAsync` on it, bound to whichever provider declares
@@ -61,6 +61,19 @@ dotnet publish samples/Feather.GraphQL.PackageSmoke -c Release -r linux-x64 \
   imports for it. Move the provider's `GraphQLHttpClientAcceptor` to another namespace and every
   consumer's compiled query stops compiling. The analyzer tests send through their own
   `StringAcceptor`; HTTP end-to-end cases belong in the provider's tests.
+
+- **The compile-time half is two DLLs, both packed into `Feather.GraphQL.Linq`.**
+  `src/Feather.GraphQL.Linq.Compiler` is the chain generator and declares FGQL012/014/015/017/018
+  and FGQL020; `src/Feather.GraphQL.Linq.Analyzers` reads chains with the Compiler's reader and
+  reports its rules. Each tracks the rules it declares in its own `AnalyzerReleases` files.
+- **The LINQ generator is three passes, and the third must not touch the compiler.** Fold
+  (`Folding/`) and tokenize (`Tokenizing/`) read C# and produce `QueryTree` (`Tree/`); emit
+  (`Emission/`) writes code from the tree alone — all under `src/Feather.GraphQL.Linq.Compiler`. Nothing in `Emission/` may take a
+  `SemanticModel`, a symbol or a syntax node, and everything crossing from `Describe` to the
+  output — the tree, `QueryMethod`, `CallPair` — has to compare by value (`EquatableArray`, not
+  `ImmutableArray`; `LocationInfo`, not `Location`). Break either and the generator still works,
+  but it stops caching, and `Phases/CachingTests` is what notices.
+
 
 ## Cloud sessions
 

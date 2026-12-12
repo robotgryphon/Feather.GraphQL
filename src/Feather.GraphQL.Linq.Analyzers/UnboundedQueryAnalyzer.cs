@@ -1,8 +1,9 @@
-using System.Collections.Immutable;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
+using Feather.GraphQL.Linq.Compiler;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis;
+using System.Collections.Immutable;
 
 namespace Feather.GraphQL.Linq.Analyzers;
 
@@ -29,7 +30,7 @@ namespace Feather.GraphQL.Linq.Analyzers;
 public sealed class UnboundedQueryAnalyzer : DiagnosticAnalyzer
 {
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-        ImmutableArray.Create(GraphQLDiagnostics.Unbounded);
+        ImmutableArray.Create(ChainDiagnostics.Unbounded);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -58,7 +59,7 @@ public sealed class UnboundedQueryAnalyzer : DiagnosticAnalyzer
                 continue;
 
             context.ReportDiagnostic(Diagnostic.Create(
-                GraphQLDiagnostics.Unbounded,
+                ChainDiagnostics.Unbounded,
                 invocation.GetLocation(),
                 facts.RootField,
                 facts.ElementType.Name));

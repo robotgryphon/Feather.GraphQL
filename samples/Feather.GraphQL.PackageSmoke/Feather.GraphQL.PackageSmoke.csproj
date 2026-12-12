@@ -29,10 +29,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The same program the AOT sample publishes, so the two cannot disagree about what a
-         working consumer looks like. That one proves the claim against the projects in src/;
+    <!-- The same program the AOT sample publishes — every file of it, model included — so the two
+         cannot disagree about what a working consumer looks like. That one proves the claim against the projects in src/;
          this one proves it against the packages built from them. -->
-    <Compile Include="..\Feather.GraphQL.AotSmoke\Program.cs" Link="Program.cs" />
+    <Compile Include="..\Feather.GraphQL.AotSmoke\**\*.cs"
+             Exclude="..\Feather.GraphQL.AotSmoke\bin\**;..\Feather.GraphQL.AotSmoke\obj\**"
+             LinkBase="AotSmoke" />
   </ItemGroup>
 
 </Project>

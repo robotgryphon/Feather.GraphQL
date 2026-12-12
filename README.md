@@ -91,34 +91,6 @@ acceptor. A primary constructor's parameter cannot be marked, because another pa
 cannot see it: assign it to a field, as above. Each of these is `FGQL020`, as is an acceptor whose
 type no referenced provider connects.
 
-### Writing the document yourself
-
-A document can be a query of its own — `[GraphQLQuery("query { … }")]` on a partial method, sent
-through the same acceptor, with the method's parameters as its variables. Or, if you would rather
-send it by hand, you never have to touch the compiler at all:
-
-```csharp
-using var response = await client.SendGraphQLQueryAsync("query { countries { name } }");
-var data = await response.ReadGraphQLAsync<CountriesData>();
-```
-
-With variables, as any other client takes them:
-
-```csharp
-using var response = await client.SendGraphQLQueryAsync(
-    "query($code: String!) { countries(filter: { continent: { eq: $code } }) { name } }",
-    new Dictionary<string, object?> { ["code"] = "EU" });
-```
-
-Values are written by type rather than serialized: strings, the numeric types, `bool`, `Guid`, the
-date and time types, enums (as their names), nested dictionaries, and sequences of any of those. A
-type outside that list throws rather than falling back to reflection — which would work in
-development and fail once published.
-
-This path reads through `System.Text.Json`, so the type needs a source-generated
-`JsonSerializerContext` in your own assembly. It is found and registered for you — but there is no
-reflection fallback, so a type no context covers fails rather than quietly working.
-
 ---
 
 ## 2. How a query becomes a request
@@ -193,10 +165,13 @@ one of them says so in the document: a cost or complexity analyser runs over the
 variable is coerced, so an opaque input object is one it has to assume the worst of. Written out,
 the shape is the query's and only the values are late.
 
-A page size follows the same rule, and more simply: `FirstOrDefaultAsync()` is `take: 1` in the
-document, `Take(10)` is `take: 10`, and only a size the method was handed — `Take(size)` — becomes
-`take: $vN`. A number the compiler already knows gains nothing from being late, and costs the
-analyser the one figure that bounds the query.
+A value the compiler already knows is not a variable at all. `Where(b => b.Genre == "poetry")` is
+`genre: { eq: "poetry" }` in the document, `b.InPrint` is `inPrint: { eq: true }`, and a `const`
+is written as its value; only what the method was handed — `b.Title == title` — becomes `$vN`. A
+page size follows the same rule: `FirstOrDefaultAsync()` is `take: 1`, `Take(10)` is `take: 10`,
+and only `Take(size)` is `take: $vN`. A value known at build time gains nothing from being late,
+and costs the analyser part of the question. Each call site still prints one document, whatever
+its caller passes.
 
 The cost is that a variable in a document has to declare its type, and what the schema calls a
 comparison's value is inferred from the CLR type against HotChocolate's defaults — `string` is
@@ -220,7 +195,7 @@ caller applies to the call. Everything between is from this table; anything else
 
 | Method                           | Effect on the document                                           | Notes                                                                                                       |
 | -------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Where(p => …)`                  | `where: $vN`, a filter input built from the element's own fields | Conjunctions of comparisons on member paths.                                                                |
+| `Where(p => …)`                  | `where: $vN`, a filter input built from the element's own fields | Conjunctions of comparisons on member paths. A `bool` member alone is `eq: true`, negated `eq: false`.      |
 | `Where("arg", (TFilter f) => …)` | `arg: $vN`, a filter input of **your** shape                     | For when the schema's filter type is not the element's. The argument name is yours.                         |
 | `OrderBy` / `OrderByDescending`  | `order: $vN` — `[{"field":"ASC"}]`                               | Keys and directions are known at build time, so the whole argument is a **constant**, not a variable value. |
 | `ThenBy` / `ThenByDescending`    | appends to the same array                                        | Order of keys is the order you wrote them.                                                                  |
@@ -280,8 +255,7 @@ ordinary code: the compiled part ends at the await, and the rest runs as you wro
 rows that came back. A nested field the chain never asked for is unset there as anywhere else.
 
 **There is no fallback.** A chain the compiler cannot translate used to run the slow way. It now
-fails to build — `FGQL015`, naming the reason. The fix is to change the chain, or to send the
-document yourself with `SendGraphQLQueryAsync` and a dictionary of variables.
+fails to build — `FGQL015`, naming the reason. The fix is to change the chain.
 
 **Only settable properties are fields.** A computed property (`=> …`) or one with only a `get`
 is not asked for and not read — it is the type's own business, as it is to System.Text.Json. Use a
@@ -401,13 +375,10 @@ A grouping's `Key` is not a field — it is the key selector's value, computed w
 so `GroupBy(n => n.Code).Select(g => g.Key)` asks for `code` and nothing else. What the grouping
 holds is still rows, so `g.First().Name` asks for `name` too.
 
-**Declared queries are stricter than chains.** `[GraphQLQuery("query { … }")]` on a partial method
-implements it from the document, and sends it through the type's acceptor like any other query.
-Every parameter but a `CancellationToken` is a variable the document declares. Aliases, fragments,
-directives and multiple root fields are not modelled — `FGQL016`.
-
-**The string path needs a `JsonSerializerContext`.** There is no reflection fallback any more, by
-design. Declare the type you read into; the context is registered for you.
+**There is no string path.** A document is compiled from a chain; there is no API for posting a string and deserializing whatever comes back. A model's own
+`[JsonConverter]` is still honoured — the generated reader calls it with
+`GraphQLJsonContextRegistry.Options` — and a converter that needs another type's contract finds it
+in a context you register there yourself.
 
 **Publishing with NativeAOT:** the analyzer targets `netstandard2.0` and opts out of AOT
 properties, so a global `PublishAot=true` does not reach it. If you set `TargetFrameworks`
@@ -421,19 +392,18 @@ multi-targeting outer build.
 | Package                                     | What it is                                                                                            | References                  |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------- |
 | `Feather.GraphQL.Abstractions`              | The declaring attributes — `[GraphQLQuery]`, `[GraphQLQueryAcceptor]`, the cursors — `PagingKind`, and the abstract `GraphQLException` | —                           |
-| `Feather.GraphQL.Serialization`             | A reply's shape and how to read it: the error model, the readers, `PooledBody`, the contract registry | Abstractions                |
-| `Feather.GraphQL.Http`                      | `HttpClient` extensions for sending a document and reading a reply                                    | Abstractions, Serialization |
+| `Feather.GraphQL.Serialization`             | A reply's shape and how to read it: the error model, the reply parser delegate, `PooledBody`, the converter options | Abstractions                |
+| `Feather.GraphQL.Http`                      | Posting a request body over `HttpClient` and reading the reply with a generated parser               | Abstractions, Serialization |
 | `Feather.GraphQL.Linq`                      | The chain surface the compiler reads, and the analyzer that reads it. No translator, no transport     | Abstractions, Serialization |
 | `Feather.GraphQL.Linq.Providers.HttpClient` | `SendGraphQLAsync` for `HttpClient`: what lets a client be a `[GraphQLQueryAcceptor]`                 | Linq, Http                  |
 
-Install `Feather.GraphQL.Linq.Providers.HttpClient` and everything above it comes with it. There is
-nothing to configure: the analyzer and the interceptor opt-in a compiled chain needs both ride in
-the `Feather.GraphQL.Linq` package, the first under `analyzers/`, the second under
-`buildTransitive/`.
+Install `Feather.GraphQL.Linq.Providers.HttpClient` and everything a compiled chain needs comes with
+it. There is nothing to configure: the analyzer and the interceptor opt-in both ride in the
+`Feather.GraphQL.Linq` package, the first under `analyzers/`, the second under `buildTransitive/`.
 
-**The analyzer is not a package and never ships.** It is built from
-`src/Feather.GraphQL.Linq.Analyzers`, packed into `Feather.GraphQL.Linq` under
-`analyzers/dotnet/cs`, loaded by the compiler and by nothing else.
+**The compile-time half is loaded by the compiler and by nothing else.** The LINQ package carries
+`Feather.GraphQL.Linq.Compiler` (the chain generator) and `Feather.GraphQL.Linq.Analyzers` (the
+diagnostics), both under `analyzers/dotnet/cs`.
 
 **LINQ and HTTP meet in the provider, and only there.** Neither `Feather.GraphQL.Linq` nor the
 code its analyzer writes knows how a query is sent: generated code calls `SendGraphQLAsync` on the
@@ -468,36 +438,31 @@ from the package instead.
 
 ## Benchmarks
 
-The same query — `{ countries { name continent { name } } }` — sent four ways over a canned
+The same query — `{ countries { name continent { name } } }` — sent over a canned
 transport, so what is measured is the client and not a server or a network. Apple M5 Pro,
 .NET 10.0.8 arm64, BenchmarkDotNet 0.15.8, 2026-09-13.
 
+These numbers predate the removal of declared operations, which were measured alongside them, and
+of the runtime string path, the old baseline. Rerun `ClientComparison` before quoting them.
+
 **1 row**
 
-| Method                              | Mean         | Ratio    | Allocated   | Alloc ratio |
-| ----------------------------------- | ------------ | -------- | ----------- | ----------- |
-| Static — a document you wrote       | 506.0 ns     | 1.00     | 2.05 KB     | 1.00        |
-| Static, with variables              | 534.9 ns     | 1.06     | 2.12 KB     | 1.03        |
-| **`[GraphQLQuery("…")]` declared**  | **343.7 ns** | **0.68** | **1.53 KB** | **0.75**    |
-| `[GraphQLQuery("…")]`, filtered     | 352.8 ns     | 0.70     | 1.53 KB     | 0.75        |
-| **`[GraphQLQuery]` compiled chain** | **360.3 ns** | **0.71** | **1.60 KB** | **0.78**    |
-| `[GraphQLQuery]` chain, filtered    | 374.6 ns     | 0.74     | 1.60 KB     | 0.78        |
-| GraphQL.Client                      | 953.0 ns     | 1.88     | 4.39 KB     | 2.14        |
+| Method                              | Mean         | Allocated   |
+| ----------------------------------- | ------------ | ----------- |
+| **`[GraphQLQuery]` compiled chain** | **360.3 ns** | **1.60 KB** |
+| `[GraphQLQuery]` chain, filtered    | 374.6 ns     | 1.60 KB     |
+| GraphQL.Client                      | 953.0 ns     | 4.39 KB     |
 
 **25 rows**
 
-| Method                              | Mean           | Ratio    | Allocated   | Alloc ratio |
-| ----------------------------------- | -------------- | -------- | ----------- | ----------- |
-| Static — a document you wrote       | 3,966.8 ns     | 1.00     | 7.30 KB     | 1.00        |
-| Static, with variables              | 3,966.6 ns     | 1.00     | 7.34 KB     | 1.01        |
-| **`[GraphQLQuery("…")]` declared**  | **2,685.5 ns** | **0.68** | **6.33 KB** | **0.87**    |
-| `[GraphQLQuery("…")]`, filtered     | 2,662.7 ns     | 0.67     | 6.28 KB     | 0.86        |
-| **`[GraphQLQuery]` compiled chain** | **2,630.7 ns** | **0.66** | **7.42 KB** | **1.02**    |
-| `[GraphQLQuery]` chain, filtered    | 2,660.8 ns     | 0.67     | 7.45 KB     | 1.02        |
-| GraphQL.Client                      | 4,539.8 ns     | 1.14     | 9.65 KB     | 1.32        |
+| Method                              | Mean           | Allocated   |
+| ----------------------------------- | -------------- | ----------- |
+| **`[GraphQLQuery]` compiled chain** | **2,630.7 ns** | **7.42 KB** |
+| `[GraphQLQuery]` chain, filtered    | 2,660.8 ns     | 7.45 KB     |
+| GraphQL.Client                      | 4,539.8 ns     | 9.65 KB     |
 
-A compiled query is **about a third faster than posting the same document by hand**, and roughly
-**1.7× faster than GraphQL.Client**. Carrying a variable costs nothing measurable on either path.
+A compiled chain is roughly **1.7× faster than GraphQL.Client**. Carrying a variable costs nothing
+measurable.
 
 ### What the numbers are and are not
 
@@ -506,11 +471,10 @@ server or a network — which is most of a real request. What is left is the par
 responsible for: building a request and reading a reply. Treat the ratios as the shape of the
 difference, not as a speedup anyone will see end to end.
 
-**The difference is one thing, not many.** Both paths now build their body the same way, through
-the same pooled buffer. What separates them is that a compiled query had its document escaped and
-its selection set decided at build time, and the static rows do that per request. Allocation at 25
-rows is nearly level for the chain rows because the reply dominates, and the reply is the same
-bytes either way.
+**The difference is build time.** Both Feather rows had their document escaped, their selection
+set decided and their reader written when you built; a general-purpose client does each of those
+per request. Allocation at 25 rows is close between the two Feather rows because the reply
+dominates, and the reply is the same bytes either way.
 
 **Timing moves under about 8% on generated rows are noise.** Editing the generator changes the
 generated file's contents, which moves code and shifts alignment; unchanged code measures stable

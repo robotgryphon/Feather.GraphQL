@@ -110,6 +110,10 @@ public class CompiledQueryTests
             Does.Contain(@"""variables"":{""v0"":""Ada"",""v1"":30}"));
     }
 
+    /// <summary>
+    /// A constant is part of the query, so it is written into the document and the body carries
+    /// no variables at all.
+    /// </summary>
     [Test]
     public async Task A_constant_is_written_out_as_itself()
     {
@@ -117,7 +121,8 @@ public class CompiledQueryTests
 
         await new CompiledQueries(handler.Client()).Adults().ToArrayAsync();
 
-        Assert.That(handler.SentBody, Does.Contain(@"""variables"":{""v0"":18}"));
+        Assert.That(handler.SentBody,
+            Is.EqualTo("""{"query":"query { people(where: { age: { gte: 18 } }) { name age } }"}"""));
     }
 
     /// <summary>A List, which is the other sequence a terminal produces.</summary>

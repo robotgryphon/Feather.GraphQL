@@ -6,29 +6,23 @@ using JetBrains.Annotations;
 namespace Feather.GraphQL.Metadata;
 
 /// <summary>
-/// Where a source-generated <see cref="JsonSerializerContext"/> registers itself, so results can
-/// be materialized without reflecting over the response type.
+/// The <see cref="JsonSerializerOptions"/> a model's own <see cref="JsonConverter"/>s are called
+/// with, and what those converters can resolve through them.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A context cannot be emitted by this library's generator: source generators do not see one
-/// another's output, so <c>System.Text.Json</c>'s generator would never process a context class
-/// that another generator produced — it compiles to a partial class with unimplemented abstract
-/// members. The context is therefore declared in your own source, where STJ's generator can see
-/// it, and registered here. The declaring is one attribute list; everything after it is
-/// automatic.
+/// Replies are read by readers the compiler generates, field by field, with no serializer
+/// contract. The one place System.Text.Json is still in the path is a member whose type or
+/// declaration names a <c>[JsonConverter]</c>: the generated reader hands that member to the
+/// converter, and a converter is called with options. These are those options — camel case, and
+/// whatever has been registered here.
 /// </para>
 /// <para>
-/// Registration is normally emitted for you: the analyzer package finds every
-/// <see cref="JsonSerializerContext"/> in a compilation and registers it from a module
-/// initializer.
-/// </para>
-/// <para>
-/// It lives here, below both halves of the library, because reading a reply is not a LINQ
-/// concern. The transport reads one whether a query was composed or written out by hand, and
-/// both should read it through the same contracts — otherwise the hand-written half quietly
-/// reflects while the composed half does not, which is a difference nobody asked for and
-/// nothing in the source would explain.
+/// Nothing registers here automatically any more. A converter that only reads tokens needs nothing;
+/// one that deserializes a nested value through the options needs that value's contract, and the
+/// context that has it is registered with <see cref="Register(IJsonTypeInfoResolver)"/> — once, at
+/// startup. There is no reflection fallback: a type no registered context covers is a failure at
+/// the point it is read, rather than something that works until it is published.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -44,9 +38,8 @@ public static class GraphQLJsonContextRegistry
     /// Adds a converter to the ones replies are read with.
     /// </summary>
     /// <remarks>
-    /// How the LINQ half teaches this registry to read a reply whose root field is named at
-    /// runtime. Kept as a registration rather than a reference so that the dependency points the
-    /// way it already did: this assembly knows nothing about queries.
+    /// For a converter another converter defers to through the options, which it can only find if
+    /// the options carry it.
     /// </remarks>
     public static void Register(JsonConverter converter)
     {
@@ -59,7 +52,7 @@ public static class GraphQLJsonContextRegistry
         }
     }
 
-    /// <summary>Adds a context's contracts to the ones results are materialized through.</summary>
+    /// <summary>Adds a context's contracts to the ones a converter can resolve through the options.</summary>
     public static void Register(IJsonTypeInfoResolver resolver)
     {
         ArgumentNullException.ThrowIfNull(resolver);

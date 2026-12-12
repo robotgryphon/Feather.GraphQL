@@ -1,12 +1,11 @@
 using Feather.GraphQL;
-using Feather.GraphQL.Http;
 using Feather.GraphQL.Linq.Query;
 // ReSharper disable UseConfigureAwaitFalse
 
 namespace Feather.GraphQL.AotSmoke;
 
 /// <summary>
-/// Runs one of each surface under NativeAOT, against a canned reply.
+/// Runs a compiled chain under NativeAOT against a canned reply.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -45,8 +44,6 @@ internal static partial class Program
         int failures = 0;
 
         failures += Check("compiled chain", (await Countries().ToArrayAsync()).Length == 2);
-        failures += Check("declared document", (await DeclaredAsync()).Length == 2);
-        failures += Check("hand-written string", (await StringAsync(client)).Countries.Length == 2);
 
         Console.WriteLine(failures == 0 ? "AOT smoke: OK" : $"AOT smoke: {failures} FAILED");
 
@@ -62,19 +59,6 @@ internal static partial class Program
     private static IQueryable<Country> Countries()
         => GraphQLQueryable.For<Country>("countries")
             .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } });
-
-    /// <summary>A document written by hand, implemented by the compiler.</summary>
-    [GraphQLQuery("query { countries { name continent { name } } }")]
-    private static partial Task<Country[]> DeclaredAsync(CancellationToken cancellationToken = default);
-
-    /// <summary>The string path: a document sent as-is, read through a declared contract.</summary>
-    private static async Task<CountriesData> StringAsync(HttpClient client)
-    {
-        using var response = await client.SendGraphQLQueryAsync(
-            "query { countries { name continent { name } } }");
-
-        return await response.ReadGraphQLAsync<CountriesData>();
-    }
 
     private static int Check(string what, bool ok)
     {

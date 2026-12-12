@@ -1,9 +1,10 @@
+using Feather.GraphQL.Linq.Compiler;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis;
 using System.Collections.Immutable;
 using System.Linq;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Feather.GraphQL.Linq.Analyzers;
 
@@ -25,7 +26,7 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
     private const string AsyncExtensions = "Feather.GraphQL.Linq.Query.GraphQLAsyncQueryableExtensions";
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-        ImmutableArray.Create(GraphQLDiagnostics.NotIsolated, GraphQLDiagnostics.NotInvoked);
+        ImmutableArray.Create(ChainDiagnostics.NotIsolated, ChainDiagnostics.NotInvoked);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -55,7 +56,7 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
         if (Compiled(invocation, context))
             return;
 
-        context.ReportDiagnostic(Diagnostic.Create(GraphQLDiagnostics.NotIsolated, invocation.GetLocation()));
+        context.ReportDiagnostic(Diagnostic.Create(ChainDiagnostics.NotIsolated, invocation.GetLocation()));
     }
 
     /// <summary>Reports a compiled chain reached other than by a terminal applied to a call of it.</summary>
@@ -116,22 +117,20 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
 
     private static void Report(SyntaxNodeAnalysisContext context, SyntaxNode at, IMethodSymbol method, string reason)
         => context.ReportDiagnostic(
-            Diagnostic.Create(GraphQLDiagnostics.NotInvoked, at.GetLocation(), method.Name, reason));
+            Diagnostic.Create(ChainDiagnostics.NotInvoked, at.GetLocation(), method.Name, reason));
 
     /// <summary>
-    /// Whether a method is a compiled chain: marked, with no document, returning the queryable.
+    /// Whether a method is a compiled chain: marked, and returning the queryable.
     /// </summary>
     /// <remarks>
-    /// A method marked with a document is an ordinary method with a generated body, and reaching it
-    /// any way at all is reaching that body. One that returns anything but the queryable is
+    /// One that returns anything but the queryable is
     /// <c>FGQL015</c> at its declaration, which already says what shape it should have — a second
     /// error at every call would say nothing more.
     /// </remarks>
     private static bool IsChain(IMethodSymbol method)
         => method.ReturnType is INamedTypeSymbol { IsGenericType: true } returned
             && returned.ConstructedFrom.ToDisplayString() == "System.Linq.IQueryable<T>"
-            && method.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == Attribute) is { } marked
-            && !(marked.ConstructorArguments.Length == 1 && marked.ConstructorArguments[0].Value is string { Length: > 0 });
+            && method.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == Attribute);
 
     /// <summary>Whether this chain sits in the body of a method the compiler will write out.</summary>
     /// <remarks>

@@ -1,0 +1,312 @@
+using System.Collections.Generic;
+using System.Text;
+using Feather.GraphQL.Linq.Compiler.Tree;
+
+namespace Feather.GraphQL.Linq.Compiler.Emission;
+
+/// <summary>One value the filter waits for, and how it is written.</summary>
+/// <param name="Binding">The parameter the value is read from where the call is.</param>
+/// <param name="Scalar">
+/// What the value is called in the schema, for declaring a variable of its own; null when that
+/// would be guessing.
+/// </param>
+/// <param name="Each">
+/// Set when the value is a sequence written one element at a time, each wrapped in a filter of
+/// its own; null for a value written whole.
+/// </param>
+internal sealed record FilterHole(string Binding, string? Scalar = null, FilterRepeat? Each = null);
+
+/// <summary>A sequence whose elements are each written inside a wrapper, as a JSON array.</summary>
+/// <param name="Prefix">The JSON before each element.</param>
+/// <param name="Suffix">The JSON after each element.</param>
+/// <param name="OfFilters">
+/// Whether the elements are whole filters (an <c>and:</c> list, declared as the filter input type's
+/// list) rather than scalars (an <c>in:</c> list, declared as a list of the scalar).
+/// </param>
+internal sealed record FilterRepeat(string Prefix, string Suffix, bool OfFilters = true);
+
+/// <summary>One run of a filter: constant text, or the hole a value fills.</summary>
+/// <param name="Json">The constant, when this is one.</param>
+/// <param name="Hole">Which value goes here, or -1 for a constant.</param>
+internal readonly record struct FilterStep(string Json, int Hole);
+
+/// <summary>
+/// A filter printed both ways it can be sent, with its values left as holes.
+/// </summary>
+/// <param name="Steps">The filter as JSON, for a variable of the filter input type.</param>
+/// <param name="Literal">
+/// The same filter as a GraphQL value, for writing into the document. A hole here stands for a
+/// reference to the variable that value was given; the numbering is <paramref name="Steps"/>'s.
+/// </param>
+/// <param name="Holes">The values to fill, in the order they are written.</param>
+/// <param name="Writable">Whether every name in it can be written into a document unquoted.</param>
+internal sealed record PrintedFilter(
+    IReadOnlyList<FilterStep> Steps,
+    IReadOnlyList<FilterStep> Literal,
+    IReadOnlyList<FilterHole> Holes,
+    bool Writable)
+{
+    /// <summary>Whether this filter can be written into the document rather than passed whole.</summary>
+    /// <remarks>
+    /// Every value left to a variable has to be able to name its own type, because a variable says
+    /// what it is. One that cannot leaves the whole filter as it was: a partly inlined filter would
+    /// need both forms at once. A filter of constants alone has no variables, and is written whole.
+    /// </remarks>
+    public bool CanInline
+    {
+        get
+        {
+            if (Literal.Count == 0 || !Writable)
+                return false;
+
+            // A list of filters is declared as the filter input type's list, so it can always name
+            // itself; everything else names its scalar.
+            foreach (var hole in Holes)
+            {
+                if (hole.Scalar is null && hole.Each is not { OfFilters: true })
+                    return false;
+            }
+
+            return true;
+        }
+    }
+}
+
+/// <summary>
+/// Prints a filter from the tree, in both of the forms a request can carry it.
+/// </summary>
+/// <remarks>
+/// Both renderings are built in one walk, because they have to describe the same filter and the
+/// surest way to keep them agreeing is for the same loop to write both. They differ only in how a
+/// name and a value are spelled: JSON quotes its field names, a GraphQL literal does not, and where
+/// JSON leaves a hole for the value the literal leaves one for the variable that carries it.
+/// Conditions sharing a path prefix are nested under it, as the dialect writes them.
+/// </remarks>
+internal static class FilterPrinter
+{
+    /// <summary>One condition in the form the printer walks: a path to a leaf, and what goes there.</summary>
+    private sealed record Clause(
+        IReadOnlyList<string> Path, string Operation, Constant? Fixed, FilterHole? Hole);
+
+    public static PrintedFilter Print(FilterAnd filter)
+    {
+        var clauses = new List<Clause>();
+
+        foreach (var term in filter.Terms)
+        {
+            switch (term)
+            {
+                case FilterCompare { Value: Constant constant } compare:
+                    clauses.Add(new Clause(compare.Path, compare.Operation, constant, null));
+                    break;
+
+                case FilterCompare { Value: Parameter parameter } compare:
+                    clauses.Add(new Clause(compare.Path, compare.Operation, null, new FilterHole(parameter.Name, parameter.Scalar)));
+                    break;
+
+                case FilterIn @in:
+                    clauses.Add(new Clause(@in.Path, "in", null,
+                        new FilterHole(@in.Values.Name, @in.Scalar, new FilterRepeat("", "", OfFilters: false))));
+                    break;
+
+                // { "and": [{ "tags": { "some": { "eq": <value> } } }, …] }, one per value: the
+                // dialect says "some element equals this" one value at a time.
+                case FilterSuperset superset:
+                {
+                    var prefix = new StringBuilder();
+                    foreach (string segment in superset.Path)
+                    {
+                        prefix.Append("{\"");
+                        BodyPlan.Json(prefix, segment);
+                        prefix.Append("\":");
+                    }
+
+                    prefix.Append("{\"some\":{\"eq\":");
+
+                    clauses.Add(new Clause(["and"], "", null, new FilterHole(
+                        superset.Values.Name, null, new FilterRepeat(prefix.ToString(), new string('}', superset.Path.Count + 2)))));
+                    break;
+                }
+            }
+        }
+
+        var steps = new StepBuilder();
+        var literal = new StepBuilder();
+        var holes = new List<FilterHole>();
+        bool writable = true;
+
+        steps.Const("{");
+        literal.Const("{ ");
+
+        Write(steps, literal, clauses, prefix: [], depth: 0, holes, ref writable);
+
+        steps.Const("}");
+        literal.Const(" }");
+
+        return new PrintedFilter(steps.Steps, literal.Steps, holes, writable);
+    }
+
+    /// <summary>Emits every clause under one prefix, grouping those that descend together.</summary>
+    private static void Write(
+        StepBuilder steps,
+        StepBuilder literal,
+        List<Clause> clauses,
+        List<string> prefix,
+        int depth,
+        List<FilterHole> holes,
+        ref bool writable)
+    {
+        var written = new HashSet<string>();
+
+        foreach (var clause in clauses)
+        {
+            if (!StartsWith(clause.Path, prefix) || written.Contains(clause.Path[depth]))
+                continue;
+
+            string segment = clause.Path[depth];
+
+            // Bytes carry no commas of their own, so this level separates its members.
+            steps.Separated(written.Count);
+            literal.Separated(written.Count, ", ");
+            written.Add(segment);
+
+            steps.Property(segment);
+            literal.Name(segment);
+
+            // A name that has to be quoted cannot go in the document, whatever is under it,
+            // because the literal would not parse.
+            if (!Writable(clause))
+                writable = false;
+
+            // A list of filters is the whole of its member: the array in the payload, or the one
+            // variable that carries it in the document.
+            if (clause.Hole is { Each.OfFilters: true } repeated)
+            {
+                steps.Hole(holes.Count);
+                literal.Hole(holes.Count);
+                holes.Add(repeated);
+
+                continue;
+            }
+
+            if (clause.Path.Count > depth + 1)
+            {
+                var deeper = new List<string>(prefix) { segment };
+
+                steps.Const("{");
+                literal.Const("{ ");
+
+                Write(steps, literal, clauses, deeper, depth + 1, holes, ref writable);
+
+                steps.Const("}");
+                literal.Const(" }");
+
+                continue;
+            }
+
+            steps.Const("{");
+            steps.Property(clause.Operation);
+            literal.Const("{ ");
+            literal.Name(clause.Operation);
+
+            // A value the compiler knows is written as itself; any other is a hole.
+            if (clause.Fixed is { } known)
+            {
+                steps.Const(known.Json);
+                literal.Const(known.Literal);
+            }
+            else
+            {
+                steps.Hole(holes.Count);
+                literal.Hole(holes.Count);
+                holes.Add(clause.Hole!);
+            }
+
+            steps.Const("}");
+            literal.Const(" }");
+        }
+    }
+
+    /// <summary>Whether every name this clause writes is one a document can carry unquoted.</summary>
+    /// <remarks>
+    /// A repeated clause writes only <c>and</c> into the document; the names inside each element
+    /// travel in the payload, as JSON, where anything goes.
+    /// </remarks>
+    private static bool Writable(Clause clause)
+    {
+        if (clause.Hole is { Each.OfFilters: true })
+            return true;
+
+        foreach (string segment in clause.Path)
+        {
+            if (!GraphQLTypeFacts.IsGraphQLName(segment))
+                return false;
+        }
+
+        return GraphQLTypeFacts.IsGraphQLName(clause.Operation);
+    }
+
+    private static bool StartsWith(IReadOnlyList<string> path, List<string> prefix)
+    {
+        if (path.Count <= prefix.Count)
+            return false;
+
+        for (int i = 0; i < prefix.Count; i++)
+        {
+            if (path[i] != prefix[i])
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Collects a filter's runs, merging constants as they arrive.</summary>
+    private sealed class StepBuilder
+    {
+        private readonly StringBuilder _constant = new();
+        private readonly List<FilterStep> _steps = [];
+
+        public IReadOnlyList<FilterStep> Steps
+        {
+            get
+            {
+                Flush();
+
+                return _steps;
+            }
+        }
+
+        public void Const(string json) => _constant.Append(json);
+
+        public void Separated(int written, string separator = ",")
+        {
+            if (written > 0)
+                _constant.Append(separator);
+        }
+
+        public void Property(string name)
+        {
+            _constant.Append('"');
+            BodyPlan.Json(_constant, name);
+            _constant.Append("\":");
+        }
+
+        /// <summary>A GraphQL field name, which carries no quotes and so escapes nothing.</summary>
+        public void Name(string name) => _constant.Append(name).Append(": ");
+
+        public void Hole(int index)
+        {
+            Flush();
+            _steps.Add(new FilterStep("", index));
+        }
+
+        private void Flush()
+        {
+            if (_constant.Length == 0)
+                return;
+
+            _steps.Add(new FilterStep(_constant.ToString(), -1));
+            _constant.Clear();
+        }
+    }
+}

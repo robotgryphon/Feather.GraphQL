@@ -28,13 +28,12 @@
     <Using Remove="System.Net.Http" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Linked, not referenced: an analyzer carries its dependencies into the compiler, and one
-         copy of a rule cannot drift from itself. -->
-  </ItemGroup>
-  <ItemGroup>
-    <!-- Release tracking: the rule table, in the form the Roslyn analyzers check. -->
-    <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
-    <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+    <!-- The chain reader, the reply readers and the rule table the analyzers are built on. Both
+         assemblies ship side by side in the Linq package's analyzers folder, which is where the
+         compiler resolves an analyzer's dependencies from. -->
+    <ProjectReference Include="..\Feather.GraphQL.Linq.Compiler\Feather.GraphQL.Linq.Compiler.csproj"
+                      UndefineProperties="PublishAot;RuntimeIdentifier;SelfContained" />
+    <Using Include="Feather.GraphQL.Linq.Compiler" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />

@@ -19,7 +19,8 @@ public class Continent
 }
 
 /// <summary>
-/// The shape of the reply's <c>data</c> field, which is what both clients deserialize into.
+/// The shape of the reply's <c>data</c> field, which is what GraphQL.Client deserializes into and
+/// what the canned payload is serialized from.
 /// </summary>
 public class CountriesData
 {
@@ -30,12 +31,12 @@ public class CountriesData
 /// Source-generated contracts for the model.
 /// </summary>
 /// <remarks>
-/// Given to <em>both</em> clients. Feather picks it up through its registry; GraphQL.Client gets
-/// it through the <c>JsonSerializerOptions</c> its serializer is constructed with. Letting one
-/// side use reflection-based serialization and the other source generation would make the
-/// comparison a measurement of System.Text.Json configuration rather than of either library.
-/// That is also why GraphQL.Client's own envelope types are declared here: leaving them to the
-/// reflection fallback would tax it for something Feather does not pay.
+/// Given to GraphQL.Client through the <c>JsonSerializerOptions</c> its serializer is constructed
+/// with, and used to write the canned payload. Feather needs none of it — its rows read the reply
+/// through readers the compiler generated — but leaving GraphQL.Client to reflection-based
+/// serialization would make the comparison a measurement of System.Text.Json configuration rather
+/// than of either library. That is also why GraphQL.Client's own envelope types are declared here:
+/// leaving them to the reflection fallback would tax it for something Feather does not pay.
 /// </remarks>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(CountriesData))]

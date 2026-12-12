@@ -1,8 +1,9 @@
-using System.Collections.Immutable;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
+using Feather.GraphQL.Linq.Compiler;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis;
+using System.Collections.Immutable;
 
 namespace Feather.GraphQL.Linq.Analyzers;
 
@@ -26,7 +27,7 @@ namespace Feather.GraphQL.Linq.Analyzers;
 public sealed class ProjectionAnalyzer : DiagnosticAnalyzer
 {
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-        ImmutableArray.Create(GraphQLDiagnostics.NeedsProjection);
+        ImmutableArray.Create(ChainDiagnostics.NeedsProjection);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -193,7 +194,7 @@ public sealed class ProjectionAnalyzer : DiagnosticAnalyzer
         }
 
         context.ReportDiagnostic(Diagnostic.Create(
-            GraphQLDiagnostics.NeedsProjection, member.GetLocation(), member.ToString(), target.Name));
+            ChainDiagnostics.NeedsProjection, member.GetLocation(), member.ToString(), target.Name));
     }
 
     private static string FirstScalar(ITypeSymbol type)

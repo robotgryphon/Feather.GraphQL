@@ -1,6 +1,6 @@
 # One compiled LINQ path
 
-**Status:** done, through Phase 8
+**Status:** done, through Phase 12
 **Decisions taken:** a chain must be the body of a `[GraphQLQuery]` method, which returns it; the
 caller applies the terminal to the call. `GraphQLQueryable<T>` keeps implementing `IQueryable<T>`.
 Where a query is sent is the declaring type's `[GraphQLQueryAcceptor]`, and nothing in the LINQ
@@ -223,6 +223,8 @@ that also means nothing independently checks the analyzer's view of a type any m
     AOT smoke: OK
     ```
 
+    (Phase 11 removed the hand-written-string surface; the smoke now proves the other two.)
+
     Two build-graph obstacles were in the way, both worth knowing:
 
     - `Directory.Build.props` sets `TargetFrameworks` (**plural**), which makes every project a
@@ -321,6 +323,123 @@ that also means nothing independently checks the analyzer's view of a type any m
     `Feather.GraphQL.Linq` dropped its reference to `Feather.GraphQL.Http`, and the analyzer and its
     tests reference nothing from HTTP — the tests send through a `StringAcceptor` of their own. The
     HTTP provider's tests are the one place the two halves are compiled together.
+
+### Phase 9 — constants go into the document — **done**
+
+23. **A value the compiler knows is written as itself.** Phase 7 put the filter's structure in the
+    document but kept every compared value a variable, literals included, so `b.Genre == "sf"`
+    still said `genre: { eq: $v0 }` and posted `"sf"` beside it. The same reasoning that inlined
+    the structure — and a constant page size before it — applies to the value: it is part of the
+    question, not something the caller supplies. A string, a boolean, a number or `null`, whether
+    a literal or a `const`, is now printed into the document; a bare flag, `b.InPrint`, is
+    `inPrint: { eq: true }`. Only a value the method was handed is a variable.
+
+    What §5.3's "one document per query shape" rested on survives in the form that mattered:
+    every call site still prints one document, whatever its caller passes, because a constant is
+    the same on every call. Two call sites differing only in a literal now print two documents,
+    which is correct — they ask two different things.
+
+    A `char` and a non-finite floating-point value stay variables: how a schema spells either is
+    not certain. With the filter kept in one variable (`InlineFilter = false`) a constant is
+    written into that variable's JSON instead, still by the compiler.
+
+### Phase 10 — three passes: fold, tokenize, emit — **done**
+
+24. **The generator is three passes, each with one job.** It used to be one interleaved walk:
+    the chain reader captured raw syntax, and every later step reached back into the semantic
+    model to interpret it its own way — so whether a value was a constant was decided in three
+    places, a field path was resolved by two copies of the same code, the projection was walked
+    twice for every one of the eleven terminals, and two steps mutated what they were handed.
+
+    | Pass | Where | In | Out |
+    | --- | --- | --- | --- |
+    | **Fold** | `Folding/ChainFolder`, `PathResolver` | the chain's syntax | `FoldedChain`: every value a `Constant` (spelled as a literal and as JSON) or a `Parameter` |
+    | **Tokenize** | `Tokenizing/QueryTokenizer`, `FilterTokenizer`, `ProjectionCopier` | a `FoldedChain` | `QueryTree` — the query's standard form, as plain data |
+    | **Emit** | `Emission/QueryPlanner`, `FilterPrinter`, `QueryEmitter` | a `QueryTree` and a terminal | the document, the body, the readers, the interceptors |
+
+    The first two read C# and run where the semantic model is. The third reads only the tree —
+    nothing in `Emission/` names a syntax node, a symbol or a semantic model — so a variant is
+    planned only for a terminal a caller applied, rather than for all eleven up front.
+
+25. **The tree is the standard form.** `QueryTree` (`Tree/`) is records compared by value: the
+    filter as one conjunction of conditions on field paths, the ordering as keys, the page, and
+    what reading rows takes — the printed selection set, the reply's reader models, the
+    projection's own C#. Every spelling of a question becomes one tree: a flag is its comparison
+    with `true`, several `Where`s are one conjunction, a `const` is its value. It does not include
+    the terminal, since one method can be run by several. `QueryTree.ToString()` prints it in
+    that standard form, which is what the tokenize tests read.
+
+26. **Plain data is what makes it incremental.** Everything that crosses from the transform to
+    the output — `QueryMethod`, `CallPair`, the tree — compares by value, and a location is a
+    `LocationInfo` (a file and a span) rather than a `Location` holding a syntax tree. So an edit
+    that does not change a query leaves the generator's output for it `Unchanged`, and the steps
+    after it are skipped. A diagnostic's location is turned back into a `Location` only when it is
+    reported, as a file and a span — which is how the compiler and the editor place it.
+
+    The passes, and everything else about compiling a chain, are their own assembly:
+    `Feather.GraphQL.Linq.Compiler`. The diagnostics are `Feather.GraphQL.Linq.Analyzers` and the
+    document and JSON-context generators `Feather.GraphQL.Linq.Generators`, both built on it; the
+    three ship side by side in the Linq package.
+
+27. **Two bugs fell out of separating them.** `Take(n)` followed by `FirstAsync()` was meant to be
+    declined but was compiled, sending `take: n` as though the terminal had asked for nothing: the
+    check read a flag the document writer only set later, on its own copy. And
+    `ChainFacts.Copy()` was shallow, so the branches of a chain read through a local shared their
+    predicate and ordering lists. The planner now declines the first where the terminal is, and the
+    copy is deep.
+
+### Phase 11 — documents move into files, and the string path goes — **done**
+
+28. **A hand-written document is a `.graphql` file.** It was a string in an attribute —
+    `[GraphQLQuery("query { … }")]` — where an editor could not highlight it, a schema tool could
+    not check it, and a fault in it could only be reported against the method's name. A parameter
+    the document did not declare was not reported at all: the generator returned nothing, and the
+    author saw only that the partial method had no implementation. Now the document is a file the
+    package includes as `AdditionalFiles` (`**/*.graphql`, `EnableDefaultGraphQLDocuments=false`
+    to opt out), split into its named operations by `GraphQLDocumentReader`, and a partial method
+    names one with `[QueryOperation("Name")]`. A fault in the operation is reported in the file, at
+    the operation (`FGQL016`); an operation no file declares is `FGQL021`; a name declared twice,
+    or a definition that is not a named query or mutation, is `FGQL022`. The operation's text is
+    sent as written, name included.
+
+29. **`[GraphQLQuery]` means one thing again.** With the document form gone it marks a chain and
+    nothing else, so neither the chain generator nor the call-site analyzer has to ask which kind
+    of query a marked method is.
+
+30. **The runtime string path is gone.** `SendGraphQLQueryAsync` and `ReadGraphQLAsync<T>` posted
+    a string and read the reply through a System.Text.Json contract, which `JsonContextGenerator`
+    found by registering every `JsonSerializerContext` in the consumer's source. That was the last
+    place a reply was read through a serializer contract rather than a generated reader, and the
+    last automatic discovery in the library. With documents in files, a declared operation does the
+    same job with no contract to declare. The variables-dictionary writer, the reply contract and
+    the auto-registration went with it. `GraphQLJsonContextRegistry` stays, for one reason: a
+    model's own `[JsonConverter]` is called with options, and those are its options.
+
+    Moving documents into files also surfaced two gaps in reading them that strings in attributes
+    had hidden: a `#` comment inside a selection set was refused as though it were a fragment, and
+    a block string was read as a run of ordinary strings. Both are read as GraphQL defines them now.
+
+### Phase 12 — operations become an add-on — **done**
+
+31. **Documents are something you install.** `[QueryOperation]`, its generator and the
+    `**/*.graphql` include moved out of the core into `Feather.GraphQL.Operations`, so a project
+    that only compiles chains carries none of it. What the two generators genuinely share — the
+    reply and selection readers, the body writer, the acceptor lookup, the equatable types and
+    FGQL020 — became `Feather.GraphQL.SourceGeneration`, a package of one compile-time DLL that
+    both depend on: two packages each carrying a copy would put two copies of one analyzer
+    assembly in a build that installed both. The rule table split three ways with it, each part
+    tracked by the assembly that declares it. The dependencies run one way — the LINQ packages know
+    nothing of the add-on, and `PackageBoundaryTests` holds them to that.
+
+### Phase 13 — operations are removed — **done**
+
+32. **Chains are the only way to write a query.** Hand-written operations — `[QueryOperation]`,
+    `.graphql` documents, their generator and the `Feather.GraphQL.Operations` package — are gone,
+    shelved rather than fixed: split across packages, the generators would not load in Rider's
+    analysis host, which reported every operation's method as unimplemented while the build passed.
+    With one generator left, `Feather.GraphQL.SourceGeneration` had nothing to share, and its
+    sources moved back into `Feather.GraphQL.Linq.Compiler`, FGQL020 into `ChainDiagnostics`.
+    FGQL016, FGQL021 and FGQL022 are retired with the generator that reported them.
 
 ---
 

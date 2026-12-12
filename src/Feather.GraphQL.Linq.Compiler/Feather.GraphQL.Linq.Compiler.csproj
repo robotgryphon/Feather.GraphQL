@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PublishAot;RuntimeIdentifier;SelfContained">
+  <PropertyGroup>
+    <!-- Runs in the compiler, never in a published app. A consumer publishing with NativeAOT
+         passes these to every project in its graph, and this one cannot honour them. -->
+    <PublishAot>false</PublishAot>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+  <PropertyGroup>
+    <!-- Loaded by the compiler, which runs on .NET Standard 2.0. -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <TargetFrameworks />
+    <Description>Compiles Feather.GraphQL LINQ chains into GraphQL requests at build time</Description>
+    <RootNamespace>Feather.GraphQL.Linq.Compiler</RootNamespace>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IsPackable>false</IsPackable>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The analyzers are built on this one: the chain reader, the reply readers and the rule
+         table live here, and the analyzers read chains and report rules with them. -->
+    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Analyzers" />
+    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Compiler.Tests" />
+    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Analyzers.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The compiler writes requests without knowing how they are sent: a query is handed to its
+         type's [GraphQLQueryAcceptor], and a provider supplies the transport. Not even the SDK's
+         implicit import of HTTP belongs here. -->
+    <Using Remove="System.Net.Http" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Release tracking for the chain's rules, which are declared here. -->
+    <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
+    <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Feather.GraphQL.Linq.Compiler" />
+    <Using Include="Feather.GraphQL.Linq.Compiler.Tree" />
+  </ItemGroup>
+</Project>

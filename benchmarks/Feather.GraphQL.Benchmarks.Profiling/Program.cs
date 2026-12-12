@@ -1,8 +1,5 @@
 using System.Diagnostics;
 using Feather.GraphQL.Benchmarks;
-using Feather.GraphQL.Http;
-using Feather.GraphQL.Linq.Filtering;
-using Feather.GraphQL.Linq.Query;
 
 namespace Feather.GraphQL.Benchmarks.Profiling;
 
@@ -24,7 +21,7 @@ namespace Feather.GraphQL.Benchmarks.Profiling;
 /// <example>
 /// <code>
 /// dotnet run -c Release --project benchmarks/Feather.GraphQL.Benchmarks.Profiling -- --rows 25 --seconds 10
-/// dotnet run -c Release --project benchmarks/Feather.GraphQL.Benchmarks.Profiling -- --only static --pause
+/// dotnet run -c Release --project benchmarks/Feather.GraphQL.Benchmarks.Profiling -- --only linq --pause
 /// </code>
 /// </example>
 /// </remarks>
@@ -41,17 +38,11 @@ internal static class Program
         using var transport = new CannedTransport(Payloads.NestedBody(options.Rows));
         using var client = transport.Client();
 
-        // The compiled phases send through the acceptor rather than through the client they are
-        // handed, so it has to be the same one.
+        // Every phase sends through the acceptor rather than through the client it is handed, so
+        // it has to be the same one.
         Pipelines.Client = client;
 
         var phases = new List<(string Name, Func<HttpClient, Task<int>> Run)>();
-
-        if (options.Only is "static" or "both")
-            phases.Add(("static", Pipelines.StaticAsync));
-
-        if (options.Only is "static-filtered" or "both")
-            phases.Add(("static-filtered", Pipelines.StaticFilteredAsync));
 
         if (options.Only is "linq" or "both")
             phases.Add(("linq", Pipelines.CompiledAsync));
@@ -168,7 +159,7 @@ internal static class Program
                         Console.Error.WriteLine($"unrecognised argument: {args[i]}");
                         Console.Error.WriteLine(
                             "usage: [--rows N] [--seconds N] "
-                            + "[--only static|static-filtered|linq|linq-filtered|both] [--pause]");
+                            + "[--only linq|linq-filtered|both] [--pause]");
 
                         return null;
                 }

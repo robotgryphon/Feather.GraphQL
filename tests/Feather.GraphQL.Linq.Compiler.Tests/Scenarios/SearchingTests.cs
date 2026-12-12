@@ -1,0 +1,275 @@
+using Feather.GraphQL.Linq.Filtering;
+using Feather.GraphQL.Linq.Query;
+
+namespace Feather.GraphQL.Linq.Compiler.Tests.Scenarios;
+
+/// <summary>
+/// Finding books: the filters a catalogue search is made of.
+/// </summary>
+/// <remarks>
+/// Each case is a search a store's site would run, asserted three ways — the document the server
+/// reads, the variables it is handed, and what comes back once a reply is read. The values are the
+/// caller's and travel as variables; everything else about the search was written when it compiled.
+/// </remarks>
+[TestFixture]
+public class SearchingTests
+{
+    private const string Fields = "isbn title price pages inPrint published genre tags";
+
+    /// <summary>A shopper looks for a title they can afford: two comparisons, two variables.</summary>
+    [Test]
+    public void A_search_by_title_under_a_price()
+    {
+        string title = "Dune";
+        decimal budget = 20m;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Title == title && b.Price <= budget))
+            .Variable(title)
+            .Variable(budget)
+            .Replies("""{"data":{"books":[{"isbn":"978-0441013593","title":"Dune","price":9.99,"pages":688,"inPrint":true,"published":"1965-08-01T00:00:00","genre":"sf","tags":["classic"]}]}}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: String, $v1: Decimal) { books(where: { title: { eq: $v0 }, price: { lte: $v1 } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":"Dune","v1":20}"""));
+
+            var book = ((Book[])query.Result!).Single();
+            Assert.That(book.Price, Is.EqualTo(9.99m));
+            Assert.That(book.Published, Is.EqualTo(new DateTime(1965, 8, 1)));
+            Assert.That(book.Tags, Is.EqualTo(new[] { "classic" }));
+        });
+    }
+
+    /// <summary>Browsing a shelf: books in any of the genres the shopper ticked.</summary>
+    [Test]
+    public void A_search_across_several_genres()
+    {
+        string[] genres = ["sf", "fantasy"];
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => genres.Contains(b.Genre)))
+            .Variable(genres);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: [String]) { books(where: { genre: { in: $v0 } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":["sf","fantasy"]}"""));
+        });
+    }
+
+    /// <summary>A path through an object member filters on the nested field.</summary>
+    [Test]
+    public void A_search_by_the_authors_country()
+    {
+        string country = "UK";
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Author.Country == country && b.InPrint))
+            .Variable(country);
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query($v0: String) "
+            + "{ books(where: { author: { country: { eq: $v0 } }, inPrint: { eq: true } }) { " + Fields + " } }"));
+    }
+
+    /// <summary>
+    /// What is out of print: a flag negated is the comparison with <c>false</c>.
+    /// </summary>
+    [Test]
+    public void A_search_for_what_is_out_of_print()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => !b.InPrint))
+            .Replies("""{"data":{"books":[]}}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query { books(where: { inPrint: { eq: false } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.Null);
+            Assert.That(query.Result, Is.Empty);
+        });
+    }
+
+    /// <summary>
+    /// A flag on its own and the same flag compared with <c>true</c> are one request: C# lets the
+    /// comparison go unsaid, and the document says it anyway.
+    /// </summary>
+    [Test]
+    public void A_bare_flag_sends_what_comparing_it_with_true_sends()
+    {
+        var bare = new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => b.InPrint));
+        var compared = new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => b.InPrint == true));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(bare.Body, Is.EqualTo(compared.Body));
+            Assert.That(bare.Document, Is.EqualTo(
+                "query { books(where: { inPrint: { eq: true } }) { " + Fields + " } }"));
+        });
+    }
+
+    /// <summary>
+    /// Only a flag may be negated. A negated comparison has no single operation to stand for in
+    /// the filter dialect, so it is still refused rather than guessed at.
+    /// </summary>
+    [Test]
+    public void A_negated_comparison_is_still_refused()
+        => CompiledQueryAssert.Declines(
+            new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => !(b.Price > 10m))),
+            says: "its predicate is outside the shape the compiler prints");
+
+    /// <summary>
+    /// The store's own filter input, where the server's filter is not the book's shape.
+    /// </summary>
+    [Test]
+    public void A_search_written_against_the_stores_own_filter()
+    {
+        string author = "Frank Herbert";
+
+        // Built only by the compiler: a filter of another shape cannot be built at run time at all.
+        var query = CompiledQuery.Unbuilt(() => GraphQLQueryable.For<Book>("books")
+                .Where("search", (BookSearch s) => s.AuthorName == author))
+            .Variable(author);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: String) { books(search: { authorName: { eq: $v0 } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":"Frank Herbert"}"""));
+        });
+    }
+
+    /// <summary>
+    /// Where the schema types a field in a way the compiler would guess wrong, the whole filter
+    /// goes in one variable of the filter input's type instead.
+    /// </summary>
+    [Test]
+    public void A_search_with_the_filter_kept_in_one_variable()
+    {
+        string isbn = "978-0441013593";
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books", o => o.InlineFilter = false)
+                .Where(b => b.Isbn == isbn))
+            .Variable(isbn);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":{"isbn":{"eq":"978-0441013593"}}}"""));
+        });
+    }
+
+    /// <summary>The genre a poetry shelf always shows: a constant goes into the document as itself.</summary>
+    /// <remarks>
+    /// It is part of what the query asks rather than something a caller passes, so a server
+    /// reading the document — to price it, or to log it — sees the whole question. There is
+    /// nothing left for run time to write, and the body is one constant the compiler printed.
+    /// </remarks>
+    [Test]
+    public void A_fixed_condition_is_written_into_the_document()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => b.Genre == "poetry"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query { books(where: { genre: { eq: \"poetry\" } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// Fixed conditions beside the caller's values: only the caller's are variables, numbered in
+    /// the order they are written.
+    /// </summary>
+    [Test]
+    public void Fixed_conditions_beside_the_callers_values()
+    {
+        string author = "Frank Herbert";
+        decimal budget = 20m;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Genre == "sf" && b.Author.Name == author && b.Pages > 300 && b.Price <= budget))
+            .Variable(author)
+            .Variable(budget);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: String, $v1: Decimal) { books(where: { genre: { eq: \"sf\" }, "
+                + "author: { name: { eq: $v0 } }, pages: { gt: 300 }, price: { lte: $v1 } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":"Frank Herbert","v1":20}"""));
+        });
+    }
+
+    /// <summary>A named constant is as known as a literal, and is written as its value.</summary>
+    [Test]
+    public void A_named_constant_is_written_as_its_value()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Price < Bargain && b.Pages >= Long))
+            .Declare("private const decimal Bargain = 4.99m;")
+            .Declare("private const int Long = 500;");
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query { books(where: { price: { lt: 4.99 }, pages: { gte: 500 } }) { " + Fields + " } }"));
+    }
+
+    private const decimal Bargain = 4.99m;
+    private const int Long = 500;
+
+    /// <summary>
+    /// Every kind of constant a document can spell: text, with what it has to escape, a number of
+    /// each sort, a flag, and null.
+    /// </summary>
+    [Test]
+    public void Every_kind_of_constant_is_spelled_as_a_document_spells_it()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+            .Where(b => b.Title == "Say \"Hi\"\n" && b.Pages == 12 && b.Price == 1.5m && b.InPrint == false && b.Isbn == null));
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query { books(where: { title: { eq: \"Say \\\"Hi\\\"\\n\" }, pages: { eq: 12 }, "
+            + "price: { eq: 1.5 }, inPrint: { eq: false }, isbn: { eq: null } }) { " + Fields + " } }"));
+    }
+
+    /// <summary>
+    /// With the filter kept in one variable, a constant goes into that variable's JSON instead —
+    /// still written by the compiler, and still nothing left for run time.
+    /// </summary>
+    [Test]
+    public void A_constant_in_a_filter_kept_in_one_variable_is_part_of_its_json()
+    {
+        string isbn = "978-0441013593";
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books", o => o.InlineFilter = false)
+                .Where(b => b.Isbn == isbn && b.Genre == "sf"))
+            .Variable(isbn);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo(
+                """{"v0":{"isbn":{"eq":"978-0441013593"},"genre":{"eq":"sf"}}}"""));
+        });
+    }
+
+    /// <summary>A server that answers with errors fails the call rather than returning nothing.</summary>
+    [Test]
+    public void A_search_the_server_rejects_fails()
+    {
+        string title = "Dune";
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => b.Title == title))
+            .Variable(title)
+            .Replies("""{"errors":[{"message":"books is not a field"}],"data":null}""");
+
+        Assert.That(query.Failure, Is.InstanceOf<InvalidOperationException>()
+            .With.Message.EqualTo("The reply carried errors."));
+    }
+}

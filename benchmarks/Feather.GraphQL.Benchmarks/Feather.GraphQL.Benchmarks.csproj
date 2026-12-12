@@ -29,6 +29,9 @@
     <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Analyzers\Feather.GraphQL.Linq.Analyzers.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false"
                       UndefineProperties="PublishAot;RuntimeIdentifier;SelfContained" />
+    <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Compiler\Feather.GraphQL.Linq.Compiler.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false"
+                      UndefineProperties="PublishAot;RuntimeIdentifier;SelfContained" />
   </ItemGroup>
 
 </Project>

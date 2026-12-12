@@ -5,7 +5,7 @@ using Feather.GraphQL.Linq.Query;
 
 namespace Feather.GraphQL.Linq.Providers.Tests;
 
-/// <summary>The queries <see cref="HttpTransportTests"/> sends, one of each form.</summary>
+/// <summary>The queries <see cref="HttpTransportTests"/> sends.</summary>
 public partial class TransportQueries(HttpClient client)
 {
     [GraphQLQueryAcceptor]
@@ -19,9 +19,6 @@ public partial class TransportQueries(HttpClient client)
     internal IQueryable<Person> PagedOlderThan(int min)
         => GraphQLQueryable.For<Person>("people", o => o.Paging = PagingKind.Offset)
             .Where(p => p.Age > min);
-
-    [GraphQLQuery("query { people { name age } }")]
-    public partial Task<Person[]> AllAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -34,7 +31,7 @@ public partial class TransportQueries(HttpClient client)
 /// asserted here is therefore the provider's: the request goes to the client's
 /// <see cref="HttpClient.BaseAddress"/> with the client's own configuration, and a reply that is not
 /// an answer — errors, a failing status, no <c>data</c> — is reported as
-/// <see cref="GraphQLHttpException"/>, the same for a chain as for a document.
+/// <see cref="GraphQLHttpException"/>.
 /// </para>
 /// <para>
 /// There is no endpoint to configure: a client pointed at the server is all there is. A path under
@@ -64,12 +61,13 @@ public class HttpTransportTests
         });
     }
 
+    /// <summary>A path under the server is part of the base address, and is posted to as written.</summary>
     [Test]
-    public async Task A_document_is_posted_to_the_clients_base_address()
+    public async Task A_path_in_the_base_address_is_kept()
     {
         var handler = new StubHandler(Rows);
 
-        await new TransportQueries(handler.Client("https://example.test/api/graphql/")).AllAsync();
+        await new TransportQueries(handler.Client("https://example.test/api/graphql/")).OlderThan(30).ToArrayAsync();
 
         Assert.That(handler.SentRequest!.RequestUri, Is.EqualTo(new Uri("https://example.test/api/graphql/")));
     }
@@ -104,7 +102,7 @@ public class HttpTransportTests
         var client = handler.Client();
         client.DefaultRequestHeaders.Authorization = new("Bearer", "token");
 
-        await new TransportQueries(client).AllAsync();
+        await new TransportQueries(client).OlderThan(30).ToArrayAsync();
 
         Assert.That(handler.SentRequest!.Headers.Authorization?.ToString(), Is.EqualTo("Bearer token"));
     }
@@ -143,17 +141,6 @@ public class HttpTransportTests
         });
     }
 
-    [Test]
-    public void An_errors_reply_to_a_document_is_a_graphql_http_exception()
-    {
-        var handler = new StubHandler(Errors);
-
-        var thrown = Assert.ThrowsAsync<GraphQLHttpException>(
-            async () => await new TransportQueries(handler.Client()).AllAsync());
-
-        Assert.That(thrown.Errors, Has.Length.EqualTo(1));
-    }
-
     /// <summary>
     /// Errors that arrive with a failing status are still errors: the status is on the exception's
     /// response, and the server's own message is what it says.
@@ -183,7 +170,7 @@ public class HttpTransportTests
         var handler = new StubHandler("{}", HttpStatusCode.BadGateway);
 
         var thrown = Assert.CatchAsync<HttpRequestException>(
-            async () => await new TransportQueries(handler.Client()).AllAsync());
+            async () => await new TransportQueries(handler.Client()).OlderThan(30).ToArrayAsync());
 
         Assert.That(thrown.StatusCode, Is.EqualTo(HttpStatusCode.BadGateway));
     }

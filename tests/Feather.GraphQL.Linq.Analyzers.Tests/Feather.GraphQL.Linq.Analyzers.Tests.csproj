@@ -11,10 +11,15 @@
   </ItemGroup>
   <ItemGroup>
     <Using Remove="System.Net.Http" />
+    <!-- What the tests are written with: the harnesses, the acceptor and the models. -->
+    <Using Include="Feather.GraphQL.Linq.Analyzers.Tests.Base" />
+    <!-- The chain reader and the reply readers the analyzers are built on. -->
+    <Using Include="Feather.GraphQL.Linq.Compiler" />
   </ItemGroup>
   <ItemGroup>
     <!-- Referenced as a library, not as an analyzer: these tests run it by hand over snippets. -->
     <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Analyzers\Feather.GraphQL.Linq.Analyzers.csproj" />
+    <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Compiler\Feather.GraphQL.Linq.Compiler.csproj" />
     <!-- The LINQ surface the snippets are written against, and nothing that sends one: queries
          here are sent through StringAcceptor, which is this project's own. HTTP is the provider's
          business and is tested beside it. -->

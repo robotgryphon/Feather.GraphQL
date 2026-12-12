@@ -36,11 +36,13 @@
     <Project Path="src/Feather.GraphQL.Serialization/Feather.GraphQL.Serialization.csproj" />
     <Project Path="src/Feather.GraphQL.Linq/Feather.GraphQL.Linq.csproj" />
     <Project Path="src/Feather.GraphQL.Linq.Providers.HttpClient/Feather.GraphQL.Linq.Providers.HttpClient.csproj" />
+    <Project Path="src/Feather.GraphQL.Linq.Compiler/Feather.GraphQL.Linq.Compiler.csproj" />
     <Project Path="src/Feather.GraphQL.Linq.Analyzers/Feather.GraphQL.Linq.Analyzers.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Feather.GraphQL.Http.Tests/Feather.GraphQL.Http.Tests.csproj" />
     <Project Path="tests/Feather.GraphQL.Linq.Providers.HttpClient.Tests/Feather.GraphQL.Linq.Providers.HttpClient.Tests.csproj" />
     <Project Path="tests/Feather.GraphQL.Linq.Analyzers.Tests/Feather.GraphQL.Linq.Analyzers.Tests.csproj" />
+    <Project Path="tests/Feather.GraphQL.Linq.Compiler.Tests/Feather.GraphQL.Linq.Compiler.Tests.csproj" />
   </Folder>
 </Solution>

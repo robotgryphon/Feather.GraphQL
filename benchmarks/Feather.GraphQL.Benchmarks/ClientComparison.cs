@@ -1,9 +1,5 @@
-using System.Runtime.CompilerServices;
-using System.Buffers;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
-using Feather.GraphQL.Http;
-using Feather.GraphQL.Serialization;
 using Feather.GraphQL.Linq.Filtering;
 using Feather.GraphQL.Linq.Query;
 using GraphQL;
@@ -23,28 +19,17 @@ public partial class ClientComparison
 {
     private const string ContinentCode = "EU";
 
-    /// <summary>The variables the filtered document binds.</summary>
-    /// <remarks>
-    /// Built once. A caller sending the same query repeatedly holds theirs the same way,
-    /// and rebuilding it per iteration would measure the dictionary rather than the request.
-    /// </remarks>
-    private static readonly Dictionary<string, object?> _continent =
-        new() { ["continent"] = ContinentCode };
-
+    /// <summary>What GraphQL.Client is handed: the document the compiled rows print.</summary>
+    /// <remarks>Written out here because that library sends a string.</remarks>
     private const string Query =
-        "query { countries { name continent { name } } }";
-
-    /// <summary>The filtered document, as the declared surface would have written it.</summary>
-    private const string FilteredQuery =
-        "query($code: String!) { countries(filter: { continent: { eq: $code } }) "
-        + "{ name continent { name } } }";
+        "query Countries { countries { name continent { name } } }";
 
     private CannedTransport _transport = null!;
 
-    /// <summary>What the declared and compiled rows are sent through.</summary>
+    /// <summary>What the compiled rows are sent through.</summary>
     /// <remarks>
-    /// The same client the hand-written rows post with, so the only difference between them is
-    /// who wrote the request.
+    /// A client of its own over the same canned transport GraphQL.Client is given, so the only
+    /// difference between the rows is who wrote the request and who reads the reply.
     /// </remarks>
     [GraphQLQueryAcceptor]
     private HttpClient _feather = null!;
@@ -86,72 +71,18 @@ public partial class ClientComparison
         _transport.Dispose();
     }
 
-    // ---- static: a document written by hand ------------------------------------------------
-
-    [Benchmark(Baseline = true, Description = "Static")]
-    public async Task<int> Static()
-    {
-        using var response = await _feather.SendGraphQLQueryAsync(Query);
-
-        return (await response.ReadGraphQLAsync<CountriesData>()).Countries.Length;
-    }
-
-    /// <summary>
-    /// The same by hand, with the value bound to a variable.
-    /// </summary>
-    /// <remarks>
-    /// A document and a dictionary, which is all a caller sending their own query has. The
-    /// declared row below sends the same document with a body the compiler wrote instead, so the
-    /// pair measures what declaring saves — and that is now only the escaping of the document
-    /// itself, since both build their body the same way.
-    /// </remarks>
-    [Benchmark(Description = "Static (filtered)")]
-    public async Task<int> StaticFiltered()
-    {
-        using var response = await _feather.SendGraphQLQueryAsync(FilteredQuery, _continent);
-
-        return (await response.ReadGraphQLAsync<CountriesData>()).Countries.Length;
-    }
-
-    // ---- declared: [GraphQLQuery] ------------------------------------------------------------
-
-    /// <summary>
-    /// The declared surface: the document is a literal and the values are parameters.
-    /// </summary>
-    /// <remarks>
-    /// Nothing is composed, so no expression tree is built and nothing is walked to recover a
-    /// value the caller already had.
-    /// </remarks>
-    [Benchmark(Description = "Feather: AOT SourceGen")]
-    public async Task<int> Declared()
-        => (await CountriesAsync(CancellationToken.None)).Length;
-
-    [GraphQLQuery(Query)]
-    private partial Task<Country[]> CountriesAsync(CancellationToken cancellationToken);
-
-    /// <summary>The same filtered query, declared. Nothing is composed and nothing is walked.</summary>
-    [Benchmark(Description = "Feather: AOT SourceGen (filtered)")]
-    public async Task<int> DeclaredFiltered()
-        => (await FilteredAsync(ContinentCode, CancellationToken.None)).Length;
-
-    [GraphQLQuery(FilteredQuery)]
-    private partial Task<Country[]> FilteredAsync(string code, CancellationToken cancellationToken);
-
-
     // ---- compiled: [GraphQLQuery] over a chain -------------------------------------------------
 
     /// <summary>
-    /// The same query written as LINQ and compiled, rather than written as a document.
+    /// The query written as LINQ and compiled.
     /// </summary>
     /// <remarks>
     /// The row that says what the LINQ surface costs once the compiler has had it: the document is
     /// printed at build time, the variables payload is written from the method's own parameters,
     /// and the reply is read by a reader generated for this query's shape. Nothing is composed at
-    /// run time, so it should land on the declared rows above — the two are the same request
-    /// reached from opposite directions, and a gap between them would mean one of them is doing
-    /// work the other found a way to avoid.
+    /// run time. The baseline, because it is the least a request can be.
     /// </remarks>
-    [Benchmark(Description = "Feather: LINQ compiled")]
+    [Benchmark(Baseline = true, Description = "Feather: LINQ compiled")]
     public async Task<int> LinqCompiled()
         => (await Compiled().ToArrayAsync(CancellationToken.None)).Length;
 
@@ -166,7 +97,7 @@ public partial class ClientComparison
     /// request from.
     /// </summary>
     /// <remarks>
-    /// The projection is what makes the chain ask for the same fields the documents above name —
+    /// The projection is what makes the chain ask for the same fields GraphQL.Client's document names —
     /// an unprojected chain selects the element's own scalars and would never reach into
     /// <c>continent</c>. The filter is written against the server's input model, which is the
     /// shape a real schema forces and the one the compiler has to be able to print.
