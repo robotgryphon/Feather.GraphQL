@@ -3,7 +3,7 @@
 A GraphQL client for .NET where the query is decided at build time.
 
 A LINQ chain is not translated when it runs — it is read by an analyzer while you compile, printed
-into a GraphQL document, and the call to it is replaced by the request it stands for. There is no
+into a GraphQL document, and the code that runs it is replaced by the request it stands for. There is no
 expression tree at run time, no reflection, and nothing for NativeAOT to be unable to see.
 
 A chain the compiler cannot translate is a **build error**. That is the design, not a limitation
@@ -13,12 +13,11 @@ being worked around: a query either compiles or it is not this library's to send
 
 ## 1. Writing a query
 
-A query is a method. The chain is its body, and the attribute is what lets the compiler replace
-every call to it.
+A query is a method that returns the chain. The attribute marks it as one the compiler writes out,
+and the caller applies the terminal:
 
 ```csharp
 using Feather.GraphQL;
-using Feather.GraphQL.Linq.Providers;
 using Feather.GraphQL.Linq.Query;
 
 // What the reply looks like. Ordinary classes — nothing to implement, nothing to register.
@@ -40,31 +39,31 @@ public class CountryFilter
     public string? Continent { get; set; }
 }
 
-public static class Queries
+public partial class CountryQueries(HttpClient client)
 {
+    // Where this type's queries are sent.
+    [GraphQLQueryAcceptor]
+    private readonly HttpClient _client = client;
+
+    // The query: its parameters are the only values it reads, and it ends without a terminal.
     [GraphQLQuery]
-    public static Task<Country[]> InContinentAsync(
-        HttpClient client,
-        string code,
-        CancellationToken cancellationToken = default)
-        => client.CreateQueryable<Country>("countries")
+    private IQueryable<Country> InContinent(string code)
+        => GraphQLQueryable.For<Country>("countries")
             .Where("filter", (CountryFilter f) => f.Continent == code)
             .Select(c => new Country
             {
                 Name = c.Name,
                 Continent = new Continent { Name = c.Continent.Name }
-            })
-            .ToArrayAsync(cancellationToken);
+            });
+
+    // Running it: a terminal applied straight to the call.
+    public Task<Country[]> InContinentAsync(string code, CancellationToken cancellationToken = default)
+        => InContinent(code).ToArrayAsync(cancellationToken);
 }
 ```
 
-Calling it is an ordinary call:
-
-```csharp
-var countries = await Queries.InContinentAsync(client, "EU");
-```
-
-What goes on the wire is fixed when you build:
+The call and the terminal are replaced together, so the chain never runs. What goes on the wire is
+fixed when you build:
 
 ```json
 {"query":"query($v0: String) { countries(filter: { continent: { eq: $v0 } }) { name continent { name } } }",
@@ -74,28 +73,29 @@ What goes on the wire is fixed when you build:
 The predicate is in the document, not hidden inside a variable — see
 [§2](#why-the-filter-is-in-the-document) for why, and how to turn it off.
 
-### Where the `HttpClient` comes from
+One query, many terminals: `InContinent(code).FirstAsync()` asks for a page of one, and
+`InContinent(code).CountAsync()` for the connection's `totalCount`. Each is compiled where it is
+written.
 
-A parameter, as above — or the type's own, which is what a service class usually looks like:
+### Where a query is sent
 
-```csharp
-public class CountryService(HttpClient client)
-{
-    [GraphQLQuery]
-    public Task<Country[]> AllInAsync(string code)
-        => client.CreateQueryable<Country>("countries")
-            .Where("filter", (CountryFilter f) => f.Continent == code)
-            .Select(c => new Country { Name = c.Name })
-            .ToArrayAsync();
-}
-```
+The compiler writes a query's request and its reader, but not how it is sent. It hands both to the
+member the declaring type marks `[GraphQLQueryAcceptor]`, through a `SendGraphQLAsync` extension
+method that a provider declares for the member's type. `Feather.GraphQL.Linq.Providers.HttpClient`
+is the provider for `HttpClient`: it posts to the client's `BaseAddress`, with whatever headers,
+auth and retry the client was configured with.
 
-A field, a property, or a captured primary-constructor parameter all work, private included. A
-method with no client anywhere is an error.
+The type has to be `partial`, since the compiler adds the method that reaches the acceptor, and it
+holds one acceptor — a field or a property, private included. A static query needs a static
+acceptor. A primary constructor's parameter cannot be marked, because another part of the type
+cannot see it: assign it to a field, as above. Each of these is `FGQL020`, as is an acceptor whose
+type no referenced provider connects.
 
 ### Writing the document yourself
 
-If you would rather write GraphQL than a chain, you never have to touch the LINQ side:
+A document can be a query of its own — `[GraphQLQuery("query { … }")]` on a partial method, sent
+through the same acceptor, with the method's parameters as its variables. Or, if you would rather
+send it by hand, you never have to touch the compiler at all:
 
 ```csharp
 using var response = await client.SendGraphQLQueryAsync("query { countries { name } }");
@@ -129,14 +129,14 @@ Everything above the dashed line happens while you compile. Nothing below it thi
 flowchart TD
     subgraph build["At build time — the analyzer"]
         direction TB
-        SRC["Your [GraphQLQuery] method"]
+        SRC["Your [GraphQLQuery] method,<br/>and the terminal applied to its call"]
         READ["QueryChainReader<br/>walks the chain into ChainFacts"]
         DOC["QueryDocumentWriter<br/>prints the document, numbers the variables"]
         SEL["SelectionSetWriter<br/>selection set from the projection"]
         FIL["FilterSkeleton<br/>filter shape, values left as holes"]
         REPLY["ResponseStructWriter<br/>a struct per object in the reply,<br/>plus its reader"]
         BODY["BodyPlan<br/>constants merged into u8 literals"]
-        EMIT["CompiledQueryGenerator<br/>emits the interceptor"]
+        EMIT["CompiledQueryGenerator<br/>emits the interceptors,<br/>and the method that reaches the acceptor"]
 
         SRC --> READ --> DOC
         READ --> FIL
@@ -149,14 +149,14 @@ flowchart TD
         BODY --> EMIT
     end
 
-    EMIT -.replaces the call site.-> CALL
+    EMIT -.replaces the call and its terminal.-> CALL
 
     subgraph run["At run time — no LINQ anywhere"]
         direction TB
-        CALL["Your call to the method"]
+        CALL["Your call, and its terminal"]
         RENT["PooledBody.Rent"]
         WRITE["WriteRaw(constants)<br/>Write(your arguments)"]
-        POST["PostGraphQLBodyAsync"]
+        POST["acceptor.SendGraphQLAsync<br/>— the provider's: for HttpClient, a POST"]
         PARSE["the generated reader<br/>reads the reply into your types"]
         SHAPE["your Select lambda,<br/>re-emitted over the rows"]
 
@@ -169,7 +169,8 @@ flowchart TD
 
 The method body never runs. Its chain exists so the compiler can read it and so the call
 typechecks; the operators throw if they are ever reached, which happens only when a call was not
-replaced.
+replaced. Nothing above the line knows what the acceptor is: the generated code calls
+`SendGraphQLAsync` on it and binds to whichever provider declares one.
 
 What the generator emits for the query above, roughly:
 
@@ -205,15 +206,15 @@ variable of the filter input type, which needs no such name. Where the inference
 schema — a field it types as `ID`, say, against a `string` here — turn it off for that query:
 
 ```csharp
-client.CreateQueryable<Country>("countries", o => o.InlineFilter = false)
+GraphQLQueryable.For<Country>("countries", o => o.InlineFilter = false)
 ```
 
 ---
 
 ## 3. Supported LINQ methods
 
-The chain starts at `CreateQueryable<T>(rootField)` and ends at a terminal. Everything between is
-from this table; anything else is an error.
+The chain starts at `GraphQLQueryable.For<T>(rootField)` in the method, and ends at the terminal its
+caller applies to the call. Everything between is from this table; anything else is an error.
 
 ### Shaping the request
 
@@ -239,11 +240,12 @@ from this table; anything else is an error.
 | `AnyAsync`                             | asks for the cheapest scalar, page of 1                       | `bool`                               |
 | `CountAsync` / `LongCountAsync`        | `totalCount` and **no rows at all**                           | `int` / `long` — needs a paged field |
 
-`First`, `Single` and `Any` also take a predicate, which is merged into the filter.
+The terminals' predicate overloads — `FirstAsync(c => …)` — are `FGQL018`: the predicate would read
+values the method does not take. Put the `Where` in the method, over its parameters.
 
 ### How paging changes the shape
 
-Set it when you create the queryable — `o => o.Paging = PagingKind.Cursor`:
+Set it where the chain starts — `GraphQLQueryable.For<T>("field", o => o.Paging = PagingKind.Cursor)`:
 
 | `PagingKind`     | Rows arrive in   | `Take` binds | `Skip` | `Count` |
 | ---------------- | ---------------- | ------------ | ------ | ------- |
@@ -264,25 +266,26 @@ the same compilation printed the document.
 
 ## 4. Pitfalls
 
-**A chain must be the body of a `[GraphQLQuery]` method.** Written anywhere else it has no call
-site to replace — `FGQL017`. Composing a queryable into a local and filtering it later is not
-supported; the whole chain has to be in one place, where the compiler can read it.
+**A chain must be the body of a `[GraphQLQuery]` method returning it.** Written anywhere else it
+has no call to replace — `FGQL017`. Composing a queryable into a local and filtering it later is
+not supported; the whole chain has to be in one place, where the compiler can read it.
 
-**The method must be called directly.** Interceptors replace call sites, so a method group, a
-delegate or a reflective call reaches the real body — which throws. `FGQL018` catches this at
-build time.
+**The terminal goes straight on the call.** `ByCode(code).FirstAsync()` is compiled; storing the
+call's result, returning it, passing it on, putting an operator between the two
+(`ByCode(code).Take(5).FirstAsync()`), or taking the method as a delegate all reach the real body
+— a queryable nothing can run. `FGQL018` catches each of these at build time, naming which.
 
-**A body may await the chain and go on.** `(await chain.ToArrayAsync(token)).Roster()` compiles:
-what you write around the await runs client-side over the rows, so the replacement runs it there
-too. One await, of the chain and nothing else around it — a body that wraps the chain without
-awaiting it (`Task.FromResult(…)`) is `FGQL015`, because that wrapper is code the replacement
-would drop rather than run. The document is still the chain's alone: code after the await reads
-the rows as they arrived, so a nested field the chain never asked for is unset there as anywhere
-else.
+**What you do with the answer is yours.** `(await ByCode(code).ToArrayAsync(token)).Roster()` is
+ordinary code: the compiled part ends at the await, and the rest runs as you wrote it over the
+rows that came back. A nested field the chain never asked for is unset there as anywhere else.
 
 **There is no fallback.** A chain the compiler cannot translate used to run the slow way. It now
 fails to build — `FGQL015`, naming the reason. The fix is to change the chain, or to send the
 document yourself with `SendGraphQLQueryAsync` and a dictionary of variables.
+
+**Only settable properties are fields.** A computed property (`=> …`) or one with only a `get`
+is not asked for and not read — it is the type's own business, as it is to System.Text.Json. Use a
+`set` or `init` accessor for anything the server should fill.
 
 **`Select` decides the selection set.** No `Select` means every scalar field of the element, which
 is usually more than you want — `FGQL012` says so when a query has no `Where`, `Take` or `Select`
@@ -389,7 +392,7 @@ field it already had, so does the document: over a queryable of countries,
 `c.Continent.Countries.Select(n => n.Name)` asks for `countries { continent { countries { name }
 } }`, because that is what it reads — the continent of each country, and then that continent's
 countries. It is a second trip through the resolvers, and the fix is to query what you actually
-want: `CreateQueryable<Continent>("continents").Select(c => c.Countries.Select(n => n.Name))` asks
+want: `GraphQLQueryable.For<Continent>("continents").Select(c => c.Countries.Select(n => n.Name))` asks
 for `continents { countries { name } }`. Nothing collapses the round trip for you: a back-reference
 resolving to the node you came from is a thing your schema may happen to do, not a thing GraphQL
 promises, and your projection still reads through it.
@@ -399,8 +402,9 @@ so `GroupBy(n => n.Code).Select(g => g.Key)` asks for `code` and nothing else. W
 holds is still rows, so `g.First().Name` asks for `name` too.
 
 **Declared queries are stricter than chains.** `[GraphQLQuery("query { … }")]` on a partial method
-implements it from the document. Aliases, fragments, directives and multiple root fields are not
-modelled — `FGQL016`.
+implements it from the document, and sends it through the type's acceptor like any other query.
+Every parameter but a `CancellationToken` is a variable the document declares. Aliases, fragments,
+directives and multiple root fields are not modelled — `FGQL016`.
 
 **The string path needs a `JsonSerializerContext`.** There is no reflection fallback any more, by
 design. Declare the type you read into; the context is registered for you.
@@ -416,11 +420,11 @@ multi-targeting outer build.
 
 | Package                                     | What it is                                                                                            | References                  |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------- |
-| `Feather.GraphQL.Abstractions`              | The declaring attribute, `PagingKind`, and the abstract `GraphQLException`                            | —                           |
+| `Feather.GraphQL.Abstractions`              | The declaring attributes — `[GraphQLQuery]`, `[GraphQLQueryAcceptor]`, the cursors — `PagingKind`, and the abstract `GraphQLException` | —                           |
 | `Feather.GraphQL.Serialization`             | A reply's shape and how to read it: the error model, the readers, `PooledBody`, the contract registry | Abstractions                |
 | `Feather.GraphQL.Http`                      | `HttpClient` extensions for sending a document and reading a reply                                    | Abstractions, Serialization |
-| `Feather.GraphQL.Linq`                      | The chain surface the compiler reads, and the analyzer that reads it. No translator, no executor      | Abstractions, Serialization, Http |
-| `Feather.GraphQL.Linq.Providers.HttpClient` | `CreateQueryable` over `HttpClient`, plus DI                                                          | Linq, Http                  |
+| `Feather.GraphQL.Linq`                      | The chain surface the compiler reads, and the analyzer that reads it. No translator, no transport     | Abstractions, Serialization |
+| `Feather.GraphQL.Linq.Providers.HttpClient` | `SendGraphQLAsync` for `HttpClient`: what lets a client be a `[GraphQLQueryAcceptor]`                 | Linq, Http                  |
 
 Install `Feather.GraphQL.Linq.Providers.HttpClient` and everything above it comes with it. There is
 nothing to configure: the analyzer and the interceptor opt-in a compiled chain needs both ride in
@@ -431,10 +435,13 @@ the `Feather.GraphQL.Linq` package, the first under `analyzers/`, the second und
 `src/Feather.GraphQL.Linq.Analyzers`, packed into `Feather.GraphQL.Linq` under
 `analyzers/dotnet/cs`, loaded by the compiler and by nothing else.
 
-`Feather.GraphQL.Linq` depends on `Http` for the generated half only — a compiled query posts and
-reads through it, so whoever ships the generator has to declare it. Nothing in the assembly itself
-calls `Http`, and `Http` takes no reference back. Generated code depends on `Serialization` and
-`Http`; it depends on `Feather.GraphQL.Linq` for nothing at all at run time.
+**LINQ and HTTP meet in the provider, and only there.** Neither `Feather.GraphQL.Linq` nor the
+code its analyzer writes knows how a query is sent: generated code calls `SendGraphQLAsync` on the
+type's acceptor, in the `Feather.GraphQL` namespace, and the provider is what declares it for
+`HttpClient`. So `Linq` takes no reference to `Http`, and a transport of your own is one extension
+method — `SendGraphQLAsync<TResult>(this YourType, ReadOnlyMemory<byte> body,
+GraphQLReplyParser<TResult> parse, CancellationToken)` — away. Generated code depends on
+`Serialization` at run time, and on `Feather.GraphQL.Linq` for nothing at all.
 
 ## NativeAOT
 

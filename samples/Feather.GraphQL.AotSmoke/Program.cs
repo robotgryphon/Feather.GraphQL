@@ -1,10 +1,7 @@
-using System.Net;
-using System.Text;
-using System.Text.Json.Serialization;
 using Feather.GraphQL;
 using Feather.GraphQL.Http;
-using Feather.GraphQL.Linq.Providers;
 using Feather.GraphQL.Linq.Query;
+// ReSharper disable UseConfigureAwaitFalse
 
 namespace Feather.GraphQL.AotSmoke;
 
@@ -29,15 +26,26 @@ internal static partial class Program
         """{"data":{"countries":[{"name":"Andorra","continent":{"name":"Europe"}},"""
         + """{"name":"Japan","continent":{"name":"Asia"}}]}}""";
 
+    /// <summary>What every compiled query here is sent through.</summary>
+    /// <remarks>
+    /// The compiler writes the request; this is what it hands it to. Static, because the queries
+    /// are, and assigned in <see cref="Main"/> before any of them runs.
+    /// </remarks>
+    [GraphQLQueryAcceptor]
+    private static HttpClient _client = null!;
+
     private static async Task<int> Main()
     {
         using var handler = new CannedHandler(Reply);
-        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") };
+        using var client = new HttpClient(handler);
+        client.BaseAddress = new Uri("https://example.test/");
+
+        _client = client;
 
         int failures = 0;
 
-        failures += Check("compiled chain", (await ChainAsync(client)).Length == 2);
-        failures += Check("declared document", (await DeclaredAsync(client)).Length == 2);
+        failures += Check("compiled chain", (await Countries().ToArrayAsync()).Length == 2);
+        failures += Check("declared document", (await DeclaredAsync()).Length == 2);
         failures += Check("hand-written string", (await StringAsync(client)).Countries.Length == 2);
 
         Console.WriteLine(failures == 0 ? "AOT smoke: OK" : $"AOT smoke: {failures} FAILED");
@@ -46,15 +54,18 @@ internal static partial class Program
     }
 
     /// <summary>A chain the compiler writes out in full.</summary>
+    /// <remarks>
+    /// The body never runs: every terminal applied to a call of this is replaced by the compiled
+    /// request, sent through <see cref="_client"/>.
+    /// </remarks>
     [GraphQLQuery]
-    private static Task<Country[]> ChainAsync(HttpClient client)
-        => client.CreateQueryable<Country>("countries")
-            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } })
-            .ToArrayAsync();
+    private static IQueryable<Country> Countries()
+        => GraphQLQueryable.For<Country>("countries")
+            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } });
 
     /// <summary>A document written by hand, implemented by the compiler.</summary>
     [GraphQLQuery("query { countries { name continent { name } } }")]
-    private static partial Task<Country[]> DeclaredAsync(HttpClient client);
+    private static partial Task<Country[]> DeclaredAsync(CancellationToken cancellationToken = default);
 
     /// <summary>The string path: a document sent as-is, read through a declared contract.</summary>
     private static async Task<CountriesData> StringAsync(HttpClient client)
@@ -72,36 +83,3 @@ internal static partial class Program
         return ok ? 0 : 1;
     }
 }
-
-/// <summary>Answers every request from one canned reply.</summary>
-internal sealed class CannedHandler(string json) : HttpMessageHandler
-{
-    protected override Task<HttpResponseMessage> SendAsync(
-        HttpRequestMessage request,
-        CancellationToken cancellationToken)
-        => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        });
-}
-
-public class Country
-{
-    public string Name { get; set; } = "";
-    public Continent Continent { get; set; } = new();
-}
-
-public class Continent
-{
-    public string Name { get; set; } = "";
-}
-
-/// <summary>What the string path reads into, and the contract that describes it.</summary>
-public class CountriesData
-{
-    public Country[] Countries { get; set; } = [];
-}
-
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(CountriesData))]
-public partial class SmokeContext : JsonSerializerContext;

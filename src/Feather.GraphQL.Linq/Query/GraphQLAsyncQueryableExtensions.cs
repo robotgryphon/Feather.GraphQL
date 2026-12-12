@@ -84,6 +84,20 @@ public static class GraphQLAsyncQueryableExtensions
         public Task<long> LongCountAsync(Expression<Func<T, bool>> predicate,
             CancellationToken cancellationToken = default)
             => Scalar<T, long>(source, nameof(Queryable.LongCount), predicate, cancellationToken);
+
+        /// <summary>
+        /// One page of a cursor-paged connection, with the cursors to page on from it. Only valid
+        /// under <c>PagingKind.Cursor</c>; the cursor to start from is a method parameter marked
+        /// <see cref="EndCursorAttribute" /> or <see cref="StartCursorAttribute" />.
+        /// </summary>
+        public Task<GraphQLPage<T>> ToPageAsync(CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+
+            // The compiler reads the chain and writes the request; reaching this means the call
+            // was not replaced.
+            throw GraphQLTranslationException.NotCompiled();
+        }
     }
 
     private static ValueTask<IReadOnlyList<T>> Sequence<T>(IQueryable<T> source, CancellationToken cancellationToken)
@@ -113,6 +127,5 @@ public static class GraphQLAsyncQueryableExtensions
         => source.Provider as GraphQLQueryProvider
             ?? throw new GraphQLTranslationException("FGQL019",
                 $"'{source.Provider.GetType().Name}' is not a GraphQL query provider. The async "
-                + "terminals require a queryable created with GraphQLQueryable.For or "
-                + "CreateQueryable.");
+                + "terminals require a queryable created with GraphQLQueryable.For.");
 }

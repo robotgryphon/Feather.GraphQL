@@ -28,6 +28,12 @@ public enum ReplyShape
     /// <summary>A count: the connection's <c>totalCount</c>, and no rows selected at all.</summary>
     Count,
 
+    /// <summary>
+    /// A cursor page, as <c>ToPageAsync</c> asks for it: the rows in <c>nodes</c>, and the
+    /// connection's <c>pageInfo</c> beside them.
+    /// </summary>
+    CursorPage,
+
     /// <summary>One object rather than a list of them: <c>{ data: { person: { … } } }</c>.</summary>
     Single
 }
@@ -189,7 +195,11 @@ internal static class ResponseStructWriter
 
         // Reading into the caller's type means naming it, but the reader that builds it still
         // needs a name of its own — and one no other query sharing the file will take.
-        string? target = direct ? Declared(element) : null;
+        // Built with `new`, which takes no nullable annotation: a member declared `Group?` is read
+        // into a `Group`, and is left null by the caller when the reply holds null.
+        string? target = direct
+            ? Declared(element.IsReferenceType ? element.WithNullableAnnotation(NullableAnnotation.NotAnnotated) : element)
+            : null;
         string name = direct ? target! : Unique(prefix + "_" + suffix, taken);
         string reader = direct ? Unique(prefix + "_" + suffix + "Reader", taken) : name;
 
@@ -790,6 +800,40 @@ internal static class ResponseStructWriter
     }
 
     /// <summary>
+    /// Reads a connection's <c>pageInfo</c>: the cursors either side of the page, and whether there
+    /// is anything past them. A cursor the server left null stays null.
+    /// </summary>
+    private static void PageInfo(StringBuilder builder)
+    {
+        const string token = "global::System.Text.Json.JsonTokenType";
+
+        builder.Append("        /// <summary>Reads the <c>pageInfo</c> object the reader is standing on.</summary>\n")
+            .Append("        private static void ReadPageInfo(\n")
+            .Append("            ref global::System.Text.Json.Utf8JsonReader reader,\n")
+            .Append("            ref string? startCursor, ref string? endCursor, ref bool hasNextPage, ref bool hasPreviousPage)\n")
+            .Append("        {\n")
+            .Append("            while (reader.Read() && reader.TokenType == ").Append(token).Append(".PropertyName)\n")
+            .Append("            {\n")
+            .Append("                bool start = reader.ValueTextEquals(\"startCursor\"u8);\n")
+            .Append("                bool end = !start && reader.ValueTextEquals(\"endCursor\"u8);\n")
+            .Append("                bool next = !start && !end && reader.ValueTextEquals(\"hasNextPage\"u8);\n")
+            .Append("                bool previous = !start && !end && !next && reader.ValueTextEquals(\"hasPreviousPage\"u8);\n\n")
+            .Append("                reader.Read();\n\n")
+            .Append("                if (start)\n")
+            .Append("                    startCursor = reader.TokenType == ").Append(token).Append(".String ? reader.GetString() : null;\n")
+            .Append("                else if (end)\n")
+            .Append("                    endCursor = reader.TokenType == ").Append(token).Append(".String ? reader.GetString() : null;\n")
+            .Append("                else if (next)\n")
+            .Append("                    hasNextPage = reader.TokenType == ").Append(token).Append(".True;\n")
+            .Append("                else if (previous)\n")
+            .Append("                    hasPreviousPage = reader.TokenType == ").Append(token).Append(".True;\n")
+            .Append("                else\n")
+            .Append("                    reader.Skip();\n")
+            .Append("            }\n")
+            .Append("        }\n\n");
+    }
+
+    /// <summary>
     /// Writes the reply itself: the rows, and what the envelope said about them.
     /// </summary>
     /// <remarks>
@@ -822,10 +866,13 @@ internal static class ResponseStructWriter
         // count. No document this generator prints asks for both, so no reply carries both.
         bool counts = shape == ReplyShape.Count;
 
+        // A page reads where it is as well as its rows, from the pageInfo beside them.
+        bool paged = shape == ReplyShape.CursorPage;
+
         // What the rows are wrapped in, when they are wrapped at all.
         string? wrapper = shape switch
         {
-            ReplyShape.Cursor => "nodes",
+            ReplyShape.Cursor or ReplyShape.CursorPage => "nodes",
             ReplyShape.Offset => "items",
             ReplyShape.Count => "totalCount",
             _ => null
@@ -846,11 +893,21 @@ internal static class ResponseStructWriter
         if (counts)
             builder.Append("        public readonly long? TotalCount;\n");
 
+        if (paged)
+        {
+            builder.Append("        public readonly string? StartCursor;\n")
+                .Append("        public readonly string? EndCursor;\n")
+                .Append("        public readonly bool HasNextPage;\n")
+                .Append("        public readonly bool HasPreviousPage;\n");
+        }
+
         builder.Append('\n')
             .Append("        public ").Append(name).Append('(')
             .Append(counts ? "" : rowType + "[] rows, ")
             .Append("bool hasData, bool hasErrors")
-            .Append(counts ? ", long? totalCount)\n" : ")\n")
+            .Append(counts ? ", long? totalCount" : "")
+            .Append(paged ? ", string? startCursor, string? endCursor, bool hasNextPage, bool hasPreviousPage" : "")
+            .Append(")\n")
             .Append("        {\n");
 
         if (!counts)
@@ -862,6 +919,14 @@ internal static class ResponseStructWriter
 
         if (counts)
             builder.Append("            TotalCount = totalCount;\n");
+
+        if (paged)
+        {
+            builder.Append("            StartCursor = startCursor;\n")
+                .Append("            EndCursor = endCursor;\n")
+                .Append("            HasNextPage = hasNextPage;\n")
+                .Append("            HasPreviousPage = hasPreviousPage;\n");
+        }
 
         builder.Append("        }\n\n")
             .Append("        /// <summary>Reads a whole reply, in one pass over its bytes.</summary>\n")
@@ -878,12 +943,18 @@ internal static class ResponseStructWriter
                 .Append(rowType).Append(">();\n");
         }
 
+        if (paged)
+        {
+            builder.Append("            string? startCursor = null, endCursor = null;\n")
+                .Append("            bool hasNextPage = false, hasPreviousPage = false;\n");
+        }
+
         builder.Append("            bool hasData = false;\n")
             .Append("            bool hasErrors = false;\n\n")
             .Append("            if (!reader.Read() || reader.TokenType != ")
             .Append("global::System.Text.Json.JsonTokenType.StartObject)\n")
             .Append("                return new ").Append(name)
-            .Append(counts ? "(false, false, null);\n\n" : "([], false, false);\n\n")
+            .Append(counts ? "(false, false, null);\n\n" : paged ? "([], false, false, null, null, false, false);\n\n" : "([], false, false);\n\n")
             .Append("            while (reader.Read() && reader.TokenType == ")
             .Append("global::System.Text.Json.JsonTokenType.PropertyName)\n")
             .Append("            {\n")
@@ -938,7 +1009,9 @@ internal static class ResponseStructWriter
                 .Append("global::System.Text.Json.JsonTokenType.PropertyName)\n")
                 .Append("                {\n")
                 .Append("                    bool wanted = reader.ValueTextEquals(\"")
-                .Append(wrapper).Append("\"u8);\n\n")
+                .Append(wrapper).Append("\"u8);\n")
+                .Append(paged ? "                    bool info = !wanted && reader.ValueTextEquals(\"pageInfo\"u8);\n" : "")
+                .Append("\n")
                 .Append("                    reader.Read();\n\n")
                 .Append("                    if (wanted && reader.TokenType == ")
                 .Append(counts
@@ -947,6 +1020,10 @@ internal static class ResponseStructWriter
                 .Append(counts
                     ? "                        totalCount = reader.GetInt64();\n"
                     : "                        rows = ReadRows(ref reader);\n")
+                .Append(paged
+                    ? "                    else if (info && reader.TokenType == global::System.Text.Json.JsonTokenType.StartObject)\n"
+                      + "                        ReadPageInfo(ref reader, ref startCursor, ref endCursor, ref hasNextPage, ref hasPreviousPage);\n"
+                    : "")
                 .Append("                    else\n")
                 .Append("                        reader.Skip();\n")
                 .Append("                }\n");
@@ -956,8 +1033,13 @@ internal static class ResponseStructWriter
             .Append("            return new ").Append(name)
             .Append(counts
                 ? "(hasData, hasErrors, totalCount);\n"
-                : "(rows, hasData, hasErrors);\n")
+                : paged
+                    ? "(rows, hasData, hasErrors, startCursor, endCursor, hasNextPage, hasPreviousPage);\n"
+                    : "(rows, hasData, hasErrors);\n")
             .Append("        }\n\n");
+
+        if (paged)
+            PageInfo(builder);
 
         if (counts)
         {

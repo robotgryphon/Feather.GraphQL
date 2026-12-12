@@ -15,7 +15,7 @@ internal sealed class StubHandler(string json, HttpStatusCode status = HttpStatu
     public HttpClient Client(string baseAddress = "https://example.test/")
         => new(this) { BaseAddress = new Uri(baseAddress) };
 
-    /// <summary>A client with no base address, for the absolute-endpoint cases.</summary>
+    /// <summary>A client with no base address, which has nowhere to post a compiled query.</summary>
     public HttpClient RootlessClient() => new(this);
 
     protected override async Task<HttpResponseMessage> SendAsync(

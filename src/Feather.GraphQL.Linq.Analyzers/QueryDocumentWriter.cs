@@ -12,7 +12,22 @@ namespace Feather.GraphQL.Linq.Analyzers;
 /// document instead. There is no member for a last page: only a terminal asks for one, so its
 /// size is always a number the document carries itself rather than a variable.
 /// </remarks>
-internal enum BoundValue { Filter, FilterValue, Order, Take, Skip }
+internal enum BoundValue
+{
+    Filter, FilterValue, Order, Take, Skip,
+
+    /// <summary>The <c>[EndCursor]</c> parameter, as <c>after:</c>.</summary>
+    After,
+
+    /// <summary>The <c>[StartCursor]</c> parameter, as <c>before:</c>.</summary>
+    Before,
+
+    /// <summary>The page size as <c>first:</c> — null when the caller pages backward.</summary>
+    TakeForward,
+
+    /// <summary>The page size as <c>last:</c> — null unless the caller pages backward.</summary>
+    TakeBackward,
+}
 
 /// <summary>One variable a document declared, and what the chain bound to it.</summary>
 /// <remarks>
@@ -66,6 +81,10 @@ internal static class QueryDocumentWriter
         if (facts.HasSkip && facts.Paging == Paging.Cursor)
             return null;
 
+        // And only cursor paging has cursors.
+        if ((facts.AfterCursor is not null || facts.BeforeCursor is not null) && facts.Paging != Paging.Cursor)
+            return null;
+
         var selection = Selection(facts, model, token);
         if (selection is null)
             return null;
@@ -92,11 +111,12 @@ internal static class QueryDocumentWriter
             // The structure written out, with a variable for each value it compares against.
             // What a cost analyser sees is then the filter itself rather than an opaque input
             // object it has to assume the worst of.
+            string filterInput = facts.FilterInput ?? facts.ElementType.Name + "FilterInput";
+
             if (facts.InlineFilter && filter is { CanInline: true })
-                arguments.Add((facts.FilterArgument, Inline(filter, Declare)));
+                arguments.Add((facts.FilterArgument, Inline(filter, filterInput, Declare)));
             else
-                Bind(facts.FilterArgument, facts.FilterInput ?? facts.ElementType.Name + "FilterInput",
-                    BoundValue.Filter);
+                Bind(facts.FilterArgument, filterInput, BoundValue.Filter);
         }
 
         if (facts.HasOrdering)
@@ -108,9 +128,20 @@ internal static class QueryDocumentWriter
         // it something on the way: a server sizing the query ahead of running it sees `take: $v0`
         // as "up to whatever the schema allows" and has to budget for that, where `take: 1` is one
         // row and it can say so. It is the reason a filter's structure is inlined too.
-        if (facts.HasTake)
+        if (facts.HasTake && facts.PagesBothWays)
         {
-            string argument = facts.Paging == Paging.Cursor ? facts.FirstArgument : facts.TakeArgument;
+            // A method taking both cursors decides the direction when it is called, so the size is
+            // a variable under both names and the payload sends it under one, with null under the
+            // other — which the server reads as not given.
+            Bind(facts.FirstArgument, "Int", BoundValue.TakeForward);
+            Bind(facts.LastArgument, "Int", BoundValue.TakeBackward);
+        }
+        else if (facts.HasTake)
+        {
+            // Paging back from a [StartCursor] is `last: n, before: …`; everything else counts forward.
+            string argument = facts.Paging != Paging.Cursor ? facts.TakeArgument
+                : facts.BeforeCursor is not null ? facts.LastArgument
+                : facts.FirstArgument;
 
             if (Page(facts, facts.TakeValue, model, token) is { } size)
                 arguments.Add((argument, size));
@@ -125,6 +156,13 @@ internal static class QueryDocumentWriter
             else
                 Bind(facts.SkipArgument, "Int", BoundValue.Skip);
         }
+
+        // The cursors are the caller's own parameters, null for "from the start".
+        if (facts.AfterCursor is not null)
+            Bind(facts.AfterArgument, "String", BoundValue.After);
+
+        if (facts.BeforeCursor is not null)
+            Bind(facts.BeforeArgument, "String", BoundValue.Before);
 
         // Only a terminal asks for a last page — there is no operator that takes a size for one —
         // so it is always the compiler's own number.
@@ -201,6 +239,7 @@ internal static class QueryDocumentWriter
     /// </remarks>
     private static string Inline(
         FilterSkeletonModel filter,
+        string filterInput,
         Func<string, BoundValue, int, string> declare)
     {
         var text = new StringBuilder();
@@ -208,10 +247,17 @@ internal static class QueryDocumentWriter
         foreach (var step in filter.Literal)
         {
             if (step.Hole < 0)
+            {
                 text.Append(step.Json);
-            else
-                text.Append('$').Append(
-                    declare(filter.Holes[step.Hole].Scalar!, BoundValue.FilterValue, step.Hole));
+                continue;
+            }
+
+            // A repeated value is a list of whole filters (the elements of an `and:`), so it is
+            // declared as the filter input type's list rather than as a scalar.
+            var hole = filter.Holes[step.Hole];
+            string type = hole.Each is { OfFilters: true } ? "[" + filterInput + "!]" : hole.Scalar!;
+
+            text.Append('$').Append(declare(type, BoundValue.FilterValue, step.Hole));
         }
 
         return text.ToString();
@@ -259,6 +305,10 @@ internal static class QueryDocumentWriter
             case ResultKind.LongCount:
                 return facts.Paging != Paging.None && !facts.HasPaging;
 
+            // A page is a connection's, with cursors to page on from — so only cursor paging has one.
+            case ResultKind.Page:
+                return facts.Paging == Paging.Cursor;
+
             default:
                 return false;
         }
@@ -277,6 +327,10 @@ internal static class QueryDocumentWriter
 
         if (inner is null)
             return null;
+
+        // A page asks for where it is as well as what is on it.
+        if (facts.Result == ResultKind.Page)
+            return "nodes { " + inner + " } pageInfo { startCursor endCursor hasNextPage hasPreviousPage }";
 
         return facts.Paging switch
         {

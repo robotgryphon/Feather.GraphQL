@@ -22,6 +22,12 @@
     <InternalsVisibleTo Include="Feather.GraphQL.Linq.Analyzers.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The generators write requests without knowing how they are sent: a query is handed to its
+         type's [GraphQLQueryAcceptor], and a provider supplies the transport. Not even the SDK's
+         implicit import of HTTP belongs here. -->
+    <Using Remove="System.Net.Http" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Linked, not referenced: an analyzer carries its dependencies into the compiler, and one
          copy of a rule cannot drift from itself. -->
   </ItemGroup>

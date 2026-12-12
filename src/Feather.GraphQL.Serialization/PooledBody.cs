@@ -142,6 +142,15 @@ public sealed class PooledBody : IDisposable
     /// <summary>Writes a JSON null.</summary>
     public void WriteNull() => WriteRaw("null"u8);
 
+    /// <summary>Writes the number, or <c>null</c> when there is none.</summary>
+    public void Write(int? value)
+    {
+        if (value is { } number)
+            Write(number);
+        else
+            WriteNull();
+    }
+
     /// <summary>Gives the buffer back.</summary>
     /// <remarks>
     /// Idempotent, because a body is disposed on a path that may also have disposed it already —

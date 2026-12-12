@@ -5,7 +5,6 @@ using BenchmarkDotNet.Attributes;
 using Feather.GraphQL.Http;
 using Feather.GraphQL.Serialization;
 using Feather.GraphQL.Linq.Filtering;
-using Feather.GraphQL.Linq.Providers;
 using Feather.GraphQL.Linq.Query;
 using GraphQL;
 using GraphQL.Client.Http;
@@ -41,7 +40,15 @@ public partial class ClientComparison
         + "{ name continent { name } } }";
 
     private CannedTransport _transport = null!;
+
+    /// <summary>What the declared and compiled rows are sent through.</summary>
+    /// <remarks>
+    /// The same client the hand-written rows post with, so the only difference between them is
+    /// who wrote the request.
+    /// </remarks>
+    [GraphQLQueryAcceptor]
     private HttpClient _feather = null!;
+
     private HttpClient _shared = null!;
     private GraphQLHttpClient _other = null!;
 
@@ -117,20 +124,18 @@ public partial class ClientComparison
     /// </remarks>
     [Benchmark(Description = "Feather: AOT SourceGen")]
     public async Task<int> Declared()
-        => (await CountriesAsync(_feather, CancellationToken.None)).Length;
+        => (await CountriesAsync(CancellationToken.None)).Length;
 
     [GraphQLQuery(Query)]
-    private static partial Task<Country[]> CountriesAsync(
-        HttpClient client, CancellationToken cancellationToken);
+    private partial Task<Country[]> CountriesAsync(CancellationToken cancellationToken);
 
     /// <summary>The same filtered query, declared. Nothing is composed and nothing is walked.</summary>
     [Benchmark(Description = "Feather: AOT SourceGen (filtered)")]
     public async Task<int> DeclaredFiltered()
-        => (await FilteredAsync(_feather, ContinentCode, CancellationToken.None)).Length;
+        => (await FilteredAsync(ContinentCode, CancellationToken.None)).Length;
 
     [GraphQLQuery(FilteredQuery)]
-    private static partial Task<Country[]> FilteredAsync(
-        HttpClient client, string code, CancellationToken cancellationToken);
+    private partial Task<Country[]> FilteredAsync(string code, CancellationToken cancellationToken);
 
 
     // ---- compiled: [GraphQLQuery] over a chain -------------------------------------------------
@@ -148,16 +153,17 @@ public partial class ClientComparison
     /// </remarks>
     [Benchmark(Description = "Feather: LINQ compiled")]
     public async Task<int> LinqCompiled()
-        => (await CompiledAsync(_feather, CancellationToken.None)).Length;
+        => (await Compiled().ToArrayAsync(CancellationToken.None)).Length;
 
     /// <inheritdoc cref="LinqCompiled"/>
     [Benchmark(Description = "Feather: LINQ compiled (filtered)")]
     public async Task<int> LinqCompiledFiltered()
-        => (await CompiledFilteredAsync(_feather, ContinentCode, CancellationToken.None)).Length;
+        => (await CompiledFiltered(ContinentCode).ToArrayAsync(CancellationToken.None)).Length;
 
     /// <summary>
-    /// The chains, isolated. They never run: every call to them is replaced by the compiled
-    /// request, and what is left here is the description the compiler wrote that request from.
+    /// The chains, isolated. They never run: every terminal applied to a call of them is replaced
+    /// by the compiled request, and what is left here is the description the compiler wrote that
+    /// request from.
     /// </summary>
     /// <remarks>
     /// The projection is what makes the chain ask for the same fields the documents above name —
@@ -166,20 +172,16 @@ public partial class ClientComparison
     /// shape a real schema forces and the one the compiler has to be able to print.
     /// </remarks>
     [GraphQLQuery]
-    private static Task<Country[]> CompiledAsync(
-        HttpClient client, CancellationToken cancellationToken)
-        => client.CreateQueryable<Country>("countries")
-            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } })
-            .ToArrayAsync(cancellationToken);
+    private IQueryable<Country> Compiled()
+        => GraphQLQueryable.For<Country>("countries")
+            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } });
 
-    /// <inheritdoc cref="CompiledAsync"/>
+    /// <inheritdoc cref="Compiled"/>
     [GraphQLQuery]
-    private static Task<Country[]> CompiledFilteredAsync(
-        HttpClient client, string code, CancellationToken cancellationToken)
-        => client.CreateQueryable<Country>("countries")
+    private IQueryable<Country> CompiledFiltered(string code)
+        => GraphQLQueryable.For<Country>("countries")
             .Where("filter", (CountryFilter c) => c.Continent == code)
-            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } })
-            .ToArrayAsync(cancellationToken);
+            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } });
 
     // ---- the other library -------------------------------------------------------------------
 

@@ -4,7 +4,6 @@ using Feather.GraphQL.Benchmarks;
 using Feather.GraphQL.Http;
 using Feather.GraphQL.Serialization;
 using Feather.GraphQL.Linq.Filtering;
-using Feather.GraphQL.Linq.Providers;
 using Feather.GraphQL.Linq.Query;
 
 namespace Feather.GraphQL.Benchmarks.Profiling;
@@ -24,8 +23,16 @@ namespace Feather.GraphQL.Benchmarks.Profiling;
 /// about either pipeline.
 /// </para>
 /// </remarks>
-internal static class Pipelines
+internal static partial class Pipelines
 {
+    /// <summary>What the compiled pipelines are sent through.</summary>
+    /// <remarks>
+    /// Static, because the compiled queries are. <see cref="Program"/> assigns it the same client
+    /// it hands the other pipelines, before any of them runs.
+    /// </remarks>
+    [GraphQLQueryAcceptor]
+    public static HttpClient Client { get; set; } = null!;
+
     private const string ContinentCode = "EU";
 
     /// <summary>The variables the filtered document binds.</summary>
@@ -85,32 +92,35 @@ internal static class Pipelines
     /// The same query as a compiled chain.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The document was printed at build time, the payload is written from the method's own
     /// parameters, and the reply is read by a reader generated for this query's shape. The body
     /// below never runs — every call to it is replaced by what it compiles to — so a frame for it
     /// in a profile would mean the interception did not happen.
+    /// </para>
+    /// <para>
+    /// The request goes through <see cref="Client"/>, not the parameter, which is taken only so
+    /// every phase has the same shape and the loop can call each through one delegate type.
+    /// </para>
     /// </remarks>
     public static async Task<int> CompiledAsync(HttpClient client)
-        => (await Compiled(client, CancellationToken.None).ConfigureAwait(false)).Length;
+        => (await Compiled().ToArrayAsync(CancellationToken.None).ConfigureAwait(false)).Length;
 
     /// <inheritdoc cref="CompiledAsync"/>
     public static async Task<int> CompiledFilteredAsync(HttpClient client)
-        => (await CompiledFiltered(client, ContinentCode, CancellationToken.None).ConfigureAwait(false)).Length;
+        => (await CompiledFiltered(ContinentCode).ToArrayAsync(CancellationToken.None).ConfigureAwait(false)).Length;
 
     [GraphQLQuery]
-    private static Task<Country[]> Compiled(HttpClient client, CancellationToken cancellationToken)
-        => client.CreateQueryable<Country>("countries")
-            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } })
-            .ToArrayAsync(cancellationToken);
+    private static IQueryable<Country> Compiled()
+        => GraphQLQueryable.For<Country>("countries")
+            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } });
 
     /// <inheritdoc cref="Compiled"/>
     [GraphQLQuery]
-    private static Task<Country[]> CompiledFiltered(
-        HttpClient client, string code, CancellationToken cancellationToken)
-        => client.CreateQueryable<Country>("countries")
+    private static IQueryable<Country> CompiledFiltered(string code)
+        => GraphQLQueryable.For<Country>("countries")
             .Where("filter", (CountryFilter c) => c.Continent == code)
-            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } })
-            .ToArrayAsync(cancellationToken);
+            .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } });
 }
 
 /// <summary>

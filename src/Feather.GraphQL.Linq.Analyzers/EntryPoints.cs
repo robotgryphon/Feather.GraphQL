@@ -15,9 +15,13 @@ namespace Feather.GraphQL.Linq.Analyzers;
 internal static class EntryPoints
 {
     /// <summary>A call that names a root field, and so produces a queryable of ours.</summary>
+    /// <remarks>
+    /// <c>GraphQLQueryable.For</c>, and only that. A chain does not start from a transport: where
+    /// it is sent is said by the declaring type's acceptor, not by the chain.
+    /// </remarks>
     public static bool IsEntryPoint(IMethodSymbol method)
     {
-        if (method.Name is not ("CreateQueryable" or "For"))
+        if (method.Name != "For")
             return false;
 
         // Matched on the outermost containing type, because an extension member's own container
@@ -26,9 +30,7 @@ internal static class EntryPoints
         while (container?.ContainingType is not null)
             container = container.ContainingType;
 
-        return container?.ToDisplayString() is
-            "Feather.GraphQL.Linq.Providers.HttpClientGraphQLQueryableExtensions"
-            or "Feather.GraphQL.Linq.Query.GraphQLQueryable";
+        return container?.ToDisplayString() == "Feather.GraphQL.Linq.Query.GraphQLQueryable";
     }
 
     /// <summary>

@@ -15,7 +15,7 @@ public class ProjectionAnalyzerTests
     [Test]
     public void A_member_leading_back_into_the_projection_is_fine()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { c.Name, c.Continent });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Name, c.Continent });"),
             Is.Empty);
 
     /// <summary>
@@ -25,7 +25,7 @@ public class ProjectionAnalyzerTests
     [Test]
     public void A_member_with_no_scalars_is_FGQL014()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { c.Parts });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Parts });"),
             Is.EqualTo(new[] { "FGQL014" }));
 
     /// <summary>
@@ -40,40 +40,40 @@ public class ProjectionAnalyzerTests
     [Test]
     public void A_member_the_model_converts_is_not_FGQL014()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { c.Bundle });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Bundle });"),
             Is.Empty);
 
     /// <summary>The same, with the converter on the member rather than on its type.</summary>
     [Test]
     public void A_member_whose_own_converter_takes_it_whole_is_not_FGQL014()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { c.Boxed });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Boxed });"),
             Is.Empty);
 
     [Test]
     public void An_object_member_of_scalars_is_fine()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { c.Name, c.Size });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Name, c.Size });"),
             Is.Empty);
 
     [Test]
     public void A_scalar_list_is_fine()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { c.Tags });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Tags });"),
             Is.Empty);
 
     /// <summary>Saying which fields is exactly the fix the diagnostic asks for.</summary>
     [Test]
     public void Naming_the_nested_fields_clears_it()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { c.Name, Continent = c.Continent.Name });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Name, Continent = c.Continent.Name });"),
             Is.Empty);
 
     [Test]
     public void A_nested_Select_clears_it()
         => Assert.That(
             AnalyzerHarness.Diagnose(
-                "client.CreateQueryable<Country>(\"countries\")"
+                "GraphQLQueryable.For<Country>(\"countries\")"
                 + ".Select(c => new { Parts = c.Parts!.Primary.Select(p => new { p.Name }).ToArray() });"),
             Is.Empty);
 
@@ -81,19 +81,19 @@ public class ProjectionAnalyzerTests
     [Test]
     public void A_chain_without_a_projection_expands_its_elements()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { Parts = c.Parts!.Primary.ToArray() });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { Parts = c.Parts!.Primary.ToArray() });"),
             Is.Empty);
 
     [Test]
     public void An_object_initializer_is_walked_too()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new Continent { Name = c.Continent.Name });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new Continent { Name = c.Continent.Name });"),
             Is.Empty);
 
     [Test]
     public void A_constructor_argument_is_walked_too()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new System.Tuple<Parts>(c.Parts!));"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new System.Tuple<Parts>(c.Parts!));"),
             Is.EqualTo(new[] { "FGQL014" }));
 
     /// <summary>
@@ -126,6 +126,6 @@ public class ProjectionAnalyzerTests
     [Test]
     public void Each_offending_member_is_reported_once()
         => Assert.That(
-            AnalyzerHarness.Diagnose("client.CreateQueryable<Country>(\"countries\").Select(c => new { c.Continent, c.Parts, c.More });"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Continent, c.Parts, c.More });"),
             Is.EqualTo(new[] { "FGQL014", "FGQL014" }));
 }

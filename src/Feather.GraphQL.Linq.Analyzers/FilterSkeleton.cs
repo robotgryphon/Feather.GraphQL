@@ -16,7 +16,27 @@ namespace Feather.GraphQL.Linq.Analyzers;
 /// What the value is called in the schema, for a caller declaring a variable of its own for it;
 /// null when <see cref="GraphQLTypeFacts.ScalarName"/> would be guessing.
 /// </param>
-internal sealed record FilterHole(string Type, string? Binding = null, string? Scalar = null);
+/// <param name="Each">
+/// Set when the value is a sequence written one element at a time, each wrapped in a filter of
+/// its own; null for a value written whole.
+/// </param>
+internal sealed record FilterHole(string Type, string? Binding = null, string? Scalar = null, FilterRepeat? Each = null);
+
+/// <summary>
+/// A sequence whose elements each become a filter object, written as a JSON array.
+/// </summary>
+/// <remarks>
+/// This is how a comparison whose size is only known at run time stays compiled: the document
+/// declares one variable for the whole list — a list of the filter input type — and the shape of
+/// each element is printed here, with only the element itself left for run time.
+/// </remarks>
+/// <param name="Prefix">The JSON before each element.</param>
+/// <param name="Suffix">The JSON after each element.</param>
+/// <param name="OfFilters">
+/// Whether the elements are whole filters (an <c>and:</c> list, declared as the filter input type's
+/// list) rather than scalars (an <c>in:</c> list, declared as a list of the scalar).
+/// </param>
+internal sealed record FilterRepeat(string Prefix, string Suffix, bool OfFilters = true);
 
 /// <summary>
 /// A filter's shape, printed at compile time, with its values left as holes.
@@ -69,9 +89,11 @@ internal sealed class FilterSkeletonModel(
             if (Literal.Count == 0 || Holes.Count == 0)
                 return false;
 
+            // A list of filters is declared as the filter input type's list, so it can always name
+            // itself; everything else names its scalar.
             foreach (var hole in Holes)
             {
-                if (hole.Scalar is null)
+                if (hole.Scalar is null && hole.Each is not { OfFilters: true })
                     return false;
             }
 
@@ -116,6 +138,12 @@ internal readonly record struct FilterStep(string Json, int Hole);
 /// predicates actually are — and declines everything else: disjunction, negation, quantifiers,
 /// string operations, <c>Contains</c>. A declined predicate is not an error; the chain keeps the
 /// runtime lowering it has always had, and only loses the saving.
+/// </para>
+/// <para>
+/// The one set operation it models is <c>IsSupersetOf</c> on a collection member — "has every one
+/// of these" — because the filter dialect has no operator for it and the alternative is writing
+/// the query by hand. It lowers to an <c>and:</c> list with one <c>some: { eq: … }</c> per
+/// element, which is the only spelling the dialect has.
 /// </para>
 /// <para>
 /// The narrowness is what keeps this honest. The runtime's <c>FilterTranslator</c> normalises,
@@ -169,8 +197,13 @@ internal static class FilterSkeleton
     /// What the schema calls the value, or null when nothing can be said for certain — which is
     /// what keeps the filter out of the document and in a variable of its own.
     /// </param>
+    /// <param name="Each">
+    /// For a sequence written element by element, the filter around each one. Such a clause sits
+    /// at the filter's root under <c>and</c>, and has no operation of its own.
+    /// </param>
     private sealed record Clause(
-        IReadOnlyList<string> Path, string Operation, string ValueType, string? Binding, string? Scalar);
+        IReadOnlyList<string> Path, string Operation, string ValueType, string? Binding, string? Scalar,
+        FilterRepeat? Each = null);
 
     /// <summary>
     /// Flattens a conjunction into its comparisons, in source order.
@@ -199,6 +232,10 @@ internal static class FilterSkeleton
 
             case BinaryExpressionSyntax binary when Operation(binary.Kind()) is { } operation:
                 return Comparison(binary, operation, parameter, model, token, bind, clauses);
+
+            case InvocationExpressionSyntax invocation:
+                return Superset(invocation, parameter, model, token, bind, clauses)
+                    || In(invocation, parameter, model, token, bind, clauses);
 
             default:
                 return false;
@@ -240,6 +277,120 @@ internal static class FilterSkeleton
         clauses.Add(new Clause(
             path, operation, Display(valueType), binding, GraphQLTypeFacts.ScalarName(valueType)));
 
+        return true;
+    }
+
+    /// <summary>
+    /// <c>e.Tags.IsSupersetOf(values)</c>: the element's collection holds every one of the values.
+    /// </summary>
+    /// <remarks>
+    /// The dialect can say "some element equals this" for one value at a time, so the set becomes
+    /// a conjunction of those — <c>and: [{ tags: { some: { eq: "a" } } }, …]</c> — with one entry
+    /// per value. How many there are is only known at run time, so the list is a single variable
+    /// and its elements are written by a loop.
+    /// </remarks>
+    private static bool Superset(
+        InvocationExpressionSyntax invocation,
+        IParameterSymbol parameter,
+        SemanticModel model,
+        CancellationToken token,
+        Func<ExpressionSyntax, string?>? bind,
+        List<Clause> clauses)
+    {
+        if (invocation.Expression is not MemberAccessExpressionSyntax { Name.Identifier.ValueText: "IsSupersetOf" } member
+            || invocation.ArgumentList.Arguments.Count != 1
+            || model.GetSymbolInfo(invocation, token).Symbol is not IMethodSymbol { Name: "IsSupersetOf", Parameters.Length: 1 })
+            return false;
+
+        var argument = invocation.ArgumentList.Arguments[0];
+
+        if (Path(member.Expression, parameter, model, token) is not { } path)
+            return false;
+
+        // The values have to come from outside the element, like any comparison's.
+        if (Path(argument.Expression, parameter, model, token) is not null
+            || model.GetTypeInfo(member.Expression, token).Type is not { } collection
+            || model.GetTypeInfo(argument.Expression, token).Type is not { } values
+            || GraphQLTypeFacts.ElementType(collection) is not { } element
+            || GraphQLTypeFacts.ElementType(values) is not { } value)
+            return false;
+
+        // Each element is written by type, so it has to be one the payload writes — the same
+        // test a single comparison's value passes. Enums are the runtime's to name.
+        if (GraphQLTypeFacts.ScalarName(value) is null
+            || GraphQLTypeFacts.UnwrapNullable(value).TypeKind == TypeKind.Enum
+            || !SymbolEqualityComparer.Default.Equals(
+                GraphQLTypeFacts.UnwrapNullable(element), GraphQLTypeFacts.UnwrapNullable(value)))
+            return false;
+
+        string? binding = null;
+
+        if (bind is not null && (binding = bind(argument.Expression)) is null)
+            return false;
+
+        // { "tags": { "some": { "eq": <value> } } }, nested under however long the path is.
+        var prefix = new StringBuilder();
+        foreach (string segment in path)
+        {
+            prefix.Append("{\"");
+            BodyPlan.Json(prefix, segment);
+            prefix.Append("\":");
+        }
+
+        prefix.Append("{\"some\":{\"eq\":");
+
+        clauses.Add(new Clause(
+            ["and"], "", Display(values), binding, Scalar: null,
+            new FilterRepeat(prefix.ToString(), new string('}', path.Count + 2))));
+
+        return true;
+    }
+
+    /// <summary>
+    /// <c>values.Contains(e.Name)</c>: the element's field is one of the values — the dialect's
+    /// <c>name: { in: $values }</c>, with the values a list variable.
+    /// </summary>
+    /// <remarks>
+    /// Both spellings are read: <c>List&lt;T&gt;.Contains</c> and the like on the values, and
+    /// <c>Enumerable.Contains</c> as an extension call on them.
+    /// </remarks>
+    private static bool In(
+        InvocationExpressionSyntax invocation,
+        IParameterSymbol parameter,
+        SemanticModel model,
+        CancellationToken token,
+        Func<ExpressionSyntax, string?>? bind,
+        List<Clause> clauses)
+    {
+        if (invocation.Expression is not MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Contains" } member
+            || invocation.ArgumentList.Arguments.Count != 1
+            || model.GetSymbolInfo(invocation, token).Symbol is not IMethodSymbol { Name: "Contains" } method
+            || (method.ReducedFrom is null && method.IsStatic))
+            return false;
+
+        var argument = invocation.ArgumentList.Arguments[0].Expression;
+
+        // The field is the argument; the values are the receiver, and come from outside the element.
+        if (Path(argument, parameter, model, token) is not { } path
+            || Path(member.Expression, parameter, model, token) is not null
+            || model.GetTypeInfo(member.Expression, token).Type is not { } values
+            || GraphQLTypeFacts.ElementType(values) is not { } element
+            || model.GetTypeInfo(argument, token).Type is not { } field)
+            return false;
+
+        // Written by type, like a comparison's value; enums are the runtime's to name.
+        if (GraphQLTypeFacts.ScalarName(element) is not { } scalar
+            || GraphQLTypeFacts.UnwrapNullable(element).TypeKind == TypeKind.Enum
+            || !SymbolEqualityComparer.Default.Equals(
+                GraphQLTypeFacts.UnwrapNullable(element), GraphQLTypeFacts.UnwrapNullable(field)))
+            return false;
+
+        string? binding = null;
+
+        if (bind is not null && (binding = bind(member.Expression)) is null)
+            return false;
+
+        clauses.Add(new Clause(path, "in", Display(values), binding, "[" + scalar + "]", new FilterRepeat("", "", OfFilters: false)));
         return true;
     }
 
@@ -391,6 +542,17 @@ internal static class FilterSkeleton
             steps.Property(segment);
             literal.Name(segment);
 
+            // A list of filters is the whole of its member: the array in the payload, or the one
+            // variable that carries it in the document.
+            if (clause.Each is { OfFilters: true })
+            {
+                steps.Hole(holes.Count);
+                literal.Hole(holes.Count);
+                holes.Add(new FilterHole(clause.ValueType, clause.Binding, Scalar: null, clause.Each));
+
+                continue;
+            }
+
             if (clause.Path.Count == depth + 1)
             {
                 steps.Const("{");
@@ -409,7 +571,8 @@ internal static class FilterSkeleton
                 holes.Add(new FilterHole(
                     clause.ValueType,
                     clause.Binding,
-                    Writable(clause) ? clause.Scalar : null));
+                    Writable(clause) ? clause.Scalar : null,
+                    clause.Each));
 
                 continue;
             }
@@ -481,8 +644,15 @@ internal static class FilterSkeleton
     }
 
     /// <summary>Whether every name this clause writes is one a document can carry unquoted.</summary>
+    /// <remarks>
+    /// A repeated clause writes only <c>and</c> into the document; the names inside each element
+    /// travel in the payload, as JSON, where anything goes.
+    /// </remarks>
     private static bool Writable(Clause clause)
     {
+        if (clause.Each is { OfFilters: true })
+            return true;
+
         foreach (string segment in clause.Path)
         {
             if (!GraphQLTypeFacts.IsGraphQLName(segment))

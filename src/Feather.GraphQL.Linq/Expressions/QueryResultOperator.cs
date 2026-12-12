@@ -20,5 +20,8 @@ internal enum QueryResultOperator
     LastOrDefault,
     Any,
     Count,
-    LongCount
+    LongCount,
+
+    /// <summary><c>ToPageAsync</c>: the rows and the connection's <c>pageInfo</c>.</summary>
+    Page
 }

@@ -5,7 +5,7 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <PropertyGroup>
-    <Description>HttpClient transport for the Feather.GraphQL LINQ provider</Description>
+    <Description>HttpClient transport for Feather.GraphQL compiled queries</Description>
     <!-- Namespace deliberately stops short of the package name: a namespace ending in
          `HttpClient` would shadow the type of the same name in every file that used it. -->
     <RootNamespace>Feather.GraphQL.Linq.Providers</RootNamespace>
@@ -15,8 +15,6 @@
          so the reference is compile-time only: PrivateAssets keeps the assembly out of
          every consumer's dependency graph and out of what they publish. -->
     <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
-    <!-- For the IOptions<T> overloads only; the delegate and instance forms need nothing. -->
-    <PackageReference Include="Microsoft.Extensions.Options" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Feather.GraphQL.Linq.Providers.HttpClient.Tests" />

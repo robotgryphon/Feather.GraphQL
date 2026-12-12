@@ -2,7 +2,6 @@ using System.Diagnostics;
 using Feather.GraphQL.Benchmarks;
 using Feather.GraphQL.Http;
 using Feather.GraphQL.Linq.Filtering;
-using Feather.GraphQL.Linq.Providers;
 using Feather.GraphQL.Linq.Query;
 
 namespace Feather.GraphQL.Benchmarks.Profiling;
@@ -41,6 +40,10 @@ internal static class Program
 
         using var transport = new CannedTransport(Payloads.NestedBody(options.Rows));
         using var client = transport.Client();
+
+        // The compiled phases send through the acceptor rather than through the client they are
+        // handed, so it has to be the same one.
+        Pipelines.Client = client;
 
         var phases = new List<(string Name, Func<HttpClient, Task<int>> Run)>();
 

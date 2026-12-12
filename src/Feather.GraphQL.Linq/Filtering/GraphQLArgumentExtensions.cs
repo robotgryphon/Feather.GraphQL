@@ -30,10 +30,9 @@ public static class GraphQLArgumentExtensions
     /// <returns>The chain, so composition continues normally.</returns>
     /// <example>
     /// <code>
-    /// client.CreateQueryable&lt;Country&gt;()
+    /// GraphQLQueryable.For&lt;Country&gt;("countries")
     ///     .WithGraphQLArguments(new() { Filter = "filter" })
-    ///     .Where(c => c.Continent.Name == "Europe")
-    ///     .ToListAsync(ct);
+    ///     .Where(c => c.Continent.Name == "Europe");
     /// </code>
     /// </example>
     public static IQueryable<T> WithGraphQLArguments<T>(

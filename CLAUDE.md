@@ -51,6 +51,16 @@ dotnet publish samples/Feather.GraphQL.PackageSmoke -c Release -r linux-x64 \
   installing the result got `CS9137` on generated code. `samples/Feather.GraphQL.PackageSmoke` is
   the guard — it is outside the solution and stops `Directory.Build.props` at its own folder, so it
   sees only what the package provides.
+- **LINQ and HTTP meet only in `Feather.GraphQL.Linq.Providers.HttpClient`.** Nothing in
+  `src/Feather.GraphQL.Linq.Analyzers`, `src/Feather.GraphQL.Linq` or
+  `tests/Feather.GraphQL.Linq.Analyzers.Tests` may reference HTTP — not `HttpClient`, not
+  `Feather.GraphQL.Http`, not the provider, not even the SDK's implicit `System.Net.Http` using,
+  which each of them removes. Generated code hands a query to the declaring type's
+  `[GraphQLQueryAcceptor]` by calling `SendGraphQLAsync` on it, bound to whichever provider declares
+  that extension **in the `Feather.GraphQL` namespace** — the only namespace generated code
+  imports for it. Move the provider's `GraphQLHttpClientAcceptor` to another namespace and every
+  consumer's compiled query stops compiling. The analyzer tests send through their own
+  `StringAcceptor`; HTTP end-to-end cases belong in the provider's tests.
 
 ## Cloud sessions
 

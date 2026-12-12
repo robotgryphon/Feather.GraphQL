@@ -10,107 +10,152 @@ using Microsoft.CodeAnalysis.Text;
 namespace Feather.GraphQL.Linq.Analyzers;
 
 /// <summary>
-/// Compiles a <c>[GraphQLQuery]</c> method's chain into the request it stands for, and
-/// replaces every call to the method with it.
+/// Compiles a <c>[GraphQLQuery]</c> method's chain into the request it stands for, and replaces
+/// every terminal applied to a call of it with that request.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The attribute is what makes this possible. A chain isolated to a method binds that method's
-/// parameters and nothing else, so the values are known at the call — one level up from where an
-/// expression tree would have been built. Nothing is left to compose, and nothing has to be read
-/// back out of a tree at run time, because there is no tree.
+/// The method is the source: its body is the chain, it returns the queryable, and its parameters
+/// are the only values the chain may read. The terminal is the caller's, written where the method
+/// is called — <c>ByCode(code).FirstAsync(token)</c> — and the pair is what is compiled. The values
+/// are the call's arguments, known where the call is, so nothing is composed and nothing has to be
+/// read back out of a tree at run time, because there is no tree.
 /// </para>
 /// <para>
-/// So the interception is of the method rather than of anything inside it. Intercepting the
-/// terminal would not do: its receiver is the rest of the chain, and a receiver is evaluated
-/// before the call that would replace it — the trees would already exist. Replacing the call to
-/// the method skips the body whole.
+/// Both halves are intercepted. The call is replaced by one that keeps its arguments and runs
+/// nothing — the chain's own body would build the tree this exists to avoid — and the terminal by
+/// one that writes the request from those arguments. A call reached any other way runs the real
+/// body, which builds a queryable nothing can run; <c>FGQL018</c> says so where that happens.
 /// </para>
 /// <para>
-/// The body is still the specification, and still correct: a chain this declines to compile keeps
-/// the runtime translation it has always had, and <c>FGQL015</c> says so rather than letting the
-/// attribute quietly do nothing.
+/// Where the request goes is not this generator's business. It is handed to the declaring type's
+/// <c>[GraphQLQueryAcceptor]</c> through a method this adds to the type, and the acceptor's
+/// provider sends it. Nothing here names a transport.
 /// </para>
 /// </remarks>
 [Generator(LanguageNames.CSharp)]
 public sealed class CompiledQueryGenerator : IIncrementalGenerator
 {
     private const string Attribute = "Feather.GraphQL.GraphQLQueryAttribute";
-    private const string HttpClient = "global::System.Net.Http.HttpClient";
+    private const string EndCursor = "Feather.GraphQL.EndCursorAttribute";
+    private const string StartCursor = "Feather.GraphQL.StartCursorAttribute";
     private const string Token = "global::System.Threading.CancellationToken";
+    private const string Queryable = "global::System.Linq.IQueryable<T>";
+    private const string AsyncExtensions = "Feather.GraphQL.Linq.Query.GraphQLAsyncQueryableExtensions";
 
-    /// <summary>One attributed method: either the request it compiles to, or why it does not.</summary>
+    /// <summary>What the method the generator adds to a type to send its queries is called.</summary>
+    private const string Sender = "__SendGraphQL";
+
+    /// <summary>
+    /// One attributed method: the chain it holds, read once for every terminal a caller could
+    /// apply to it — or why it cannot be compiled at all.
+    /// </summary>
     /// <remarks>
-    /// <c>Read</c> is the reader the reply's shape calls for and <c>ResultType</c> what the rows
-    /// are read as; <c>Result</c> turns what was read into what the method promised.
-    /// <c>Payload</c> holds one part per variable the document declared, in its numbering, and
-    /// <c>Holes</c> the values those parts wait for, in the order they are written.
+    /// <c>Declined</c> is about the chain and <c>Unsent</c> about where it would go; either one
+    /// means nothing is written. A variant may decline on its own — <c>ToPageAsync</c> over a chain
+    /// that does not page by cursor — and is reported only where a caller asks for it.
     /// </remarks>
-    private sealed record Compiled(
+    private sealed record Source(
         string Key,
         string Name,
         Location? Where,
         string? Declined,
         Location? DeclinedAt,
-        string ReturnType,
-        string ResultType,
+        string? Unsent,
+        Location? UnsentAt,
+        string Owner,
+        string Namespace,
+        ImmutableArray<string> Containers,
+        string Acceptor,
+        bool AcceptorIsStatic,
+        bool IsStatic,
+        string Element,
+        string Parameters,
+        ImmutableArray<(string Type, string Name)> Arguments,
+        string Usings,
+        ImmutableArray<Variant> Variants);
+
+    /// <summary>The chain with one terminal applied: the request it posts and how it reads the reply.</summary>
+    /// <remarks>
+    /// <c>Read</c> is the reader the reply's shape calls for; <c>Result</c> turns what was read
+    /// into what the terminal promised. <c>Payload</c> holds one part per variable the document
+    /// declared, in its numbering, and <c>Holes</c> the values those parts wait for, in the order
+    /// they are written.
+    /// </remarks>
+    private sealed record Variant(
+        ResultKind Kind,
+        string? Declined,
+        Location? DeclinedAt,
         string Result,
         Reader Read,
         ReplyShape Shape,
-        string Parameters,
-        string Client,
-        string? CancellationToken,
         string Document,
         ImmutableArray<PayloadPart> Payload,
-        ImmutableArray<(string Type, string Binding)> Holes,
+        ImmutableArray<(string Type, string Binding, FilterRepeat? Each)> Holes,
         string? Shaper,
         string ShaperParameter,
         string ShapedRows,
-        string ElementType,
-        string Usings,
-        ResponseStructWriter.Model? Reply,
-        bool Generated,
-        string? Receiver,
-        Accessor? Reach);
-
-    /// <summary>
-    /// A field the replacement cannot name, and the accessor that reaches it anyway.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A client held in a private field — or captured from a primary constructor, which is a
-    /// private field with a name no C# can write — is out of reach of an interceptor, because the
-    /// interceptor is somewhere else and private means private to it too.
-    /// </para>
-    /// <para>
-    /// <c>UnsafeAccessor</c> is how the runtime says that is allowed: the accessor is bound by the
-    /// runtime against the field's metadata, with no reflection, nothing to trim away and nothing
-    /// resolved at run time. The name comes from the symbol rather than from a guess at how the
-    /// compiler spells a capture, so a compiler that spells it differently is still read right.
-    /// </para>
-    /// </remarks>
-    /// <param name="Method">What the accessor is called.</param>
-    /// <param name="Field">The field's name in metadata, which may not be a name at all.</param>
-    /// <param name="Owner">The type that declares it.</param>
-    /// <param name="Type">What the field holds.</param>
-    private sealed record Accessor(string Method, string Field, string Owner, string Type);
+        ResponseStructWriter.Model? Reply);
 
     /// <summary>How a reply is read, which its root field's shape decides.</summary>
     /// <remarks>
     /// A plain field answers with the rows; a paged one wraps them in <c>items</c> or
     /// <c>nodes</c>; a count asks the wrapper for <c>totalCount</c> and gets no rows at all.
     /// </remarks>
-    private enum Reader { Root, Page, Count }
+    private enum Reader { Root, Page, Count, CursorPage }
 
     /// <summary>The code that writes one variable's value into the payload.</summary>
     private readonly record struct PayloadPart(string Name, ImmutableArray<FilterStep> Steps);
 
-    /// <summary>One call to an attributed method, and the attribute that replaces it.</summary>
-    private sealed record CallSite(string Key, string Attribute);
+    /// <summary>
+    /// One terminal applied straight to a call of an attributed method, and the two attributes
+    /// that replace them.
+    /// </summary>
+    /// <param name="Key">The method called.</param>
+    /// <param name="Terminal">The terminal's name, which is what its replacement is written for.</param>
+    /// <param name="Kind">What the terminal reduces the sequence to.</param>
+    /// <param name="SourceSite">Where the call to the method is.</param>
+    /// <param name="TerminalSite">Where the terminal is.</param>
+    /// <param name="Returns">What the terminal returns, as its replacement has to declare it.</param>
+    /// <param name="Parameters">The terminal's parameters after its receiver, defaults included.</param>
+    /// <param name="CancellationToken">The parameter the token is passed in, or null.</param>
+    private sealed record Pair(
+        string Key,
+        string Terminal,
+        ResultKind Kind,
+        string SourceSite,
+        string TerminalSite,
+        string Returns,
+        string Parameters,
+        string? CancellationToken);
+
+    /// <summary>Every terminal a caller can apply, and what each reduces the sequence to.</summary>
+    private static readonly Dictionary<string, ResultKind> _terminals = new(StringComparer.Ordinal)
+    {
+        ["ToArrayAsync"] = ResultKind.Sequence,
+        ["ToListAsync"] = ResultKind.Sequence,
+        ["FirstAsync"] = ResultKind.First,
+        ["FirstOrDefaultAsync"] = ResultKind.FirstOrDefault,
+        ["SingleAsync"] = ResultKind.Single,
+        ["SingleOrDefaultAsync"] = ResultKind.SingleOrDefault,
+        ["LastAsync"] = ResultKind.Last,
+        ["LastOrDefaultAsync"] = ResultKind.LastOrDefault,
+        ["AnyAsync"] = ResultKind.Any,
+        ["CountAsync"] = ResultKind.Count,
+        ["LongCountAsync"] = ResultKind.LongCount,
+        ["ToPageAsync"] = ResultKind.Page
+    };
+
+    private static readonly ResultKind[] _kinds =
+    [
+        ResultKind.Sequence, ResultKind.First, ResultKind.FirstOrDefault, ResultKind.Single,
+        ResultKind.SingleOrDefault, ResultKind.Last, ResultKind.LastOrDefault, ResultKind.Any,
+        ResultKind.Count, ResultKind.LongCount, ResultKind.Page
+    ];
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var compiled = context.SyntaxProvider
+        var sources = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 Attribute,
                 static (node, _) => node is MethodDeclarationSyntax,
@@ -118,26 +163,30 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             .Where(static x => x is not null)
             .Collect();
 
-        // Every call in the compilation has to be looked at, since which method is attributed is
-        // not visible in syntax. What is visible is the shape a call to one can have: a compiled
-        // method is not generic, and it takes at least the client to post through.
-        var calls = context.SyntaxProvider
+        // Every terminal in the compilation has to be looked at, since which method is attributed
+        // is not visible in syntax. What is visible is the shape of the pair: a call to a member,
+        // made on the result of another call.
+        var pairs = context.SyntaxProvider
             .CreateSyntaxProvider(
-                static (node, _) => node is InvocationExpressionSyntax invocation
-                    && invocation.ArgumentList.Arguments.Count > 0
-                    && invocation.Expression is IdentifierNameSyntax
-                        or MemberAccessExpressionSyntax { Name: IdentifierNameSyntax },
+                static (node, _) => node is InvocationExpressionSyntax
+                {
+                    Expression: MemberAccessExpressionSyntax
+                    {
+                        Expression: InvocationExpressionSyntax,
+                        Name: IdentifierNameSyntax { Identifier.ValueText: var name }
+                    }
+                } && _terminals.ContainsKey(name),
                 static (context, token) => Call(context, token))
             .Where(static x => x is not null)
             .Collect();
 
         context.RegisterSourceOutput(
-            compiled.Combine(calls),
+            sources.Combine(pairs),
             static (context, found) => Emit(context, found.Left!, found.Right!));
     }
 
-    /// <summary>Reads one attributed method, down to the strings its replacement is written from.</summary>
-    private static Compiled? Describe(GeneratorAttributeSyntaxContext context, CancellationToken token)
+    /// <summary>Reads one attributed method, down to the strings its replacements are written from.</summary>
+    private static Source? Describe(GeneratorAttributeSyntaxContext context, CancellationToken token)
     {
         if (context.TargetSymbol is not IMethodSymbol method
             || context.TargetNode is not MethodDeclarationSyntax declaration)
@@ -147,26 +196,33 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         if (Document(context.Attributes[0]) is not null)
             return null;
 
+        var model = context.SemanticModel;
         string key = method.OriginalDefinition.ToDisplayString(_key);
         var where = declaration.Identifier.GetLocation();
 
         // A decline names the part of the chain it is about wherever there is one to name: the
         // diagnostic is reported against that syntax rather than against the method's name, which
         // is what makes a refusal something to go and look at rather than something to puzzle out.
-        Compiled Declined(string reason, Location? at = null)
-            => new(key, method.Name, where, reason, at, "", "", "", Reader.Root, ReplyShape.List, "", "", null, "",
-                [], [], null, "", "", "", "", null, false, null, null);
+        Source Declined(string reason, Location? at = null)
+            => new(key, method.Name, where, reason, at, null, null, "", "", [], "", false,
+                method.IsStatic, "", "", [], "", []);
 
-        Compiled Refused(Refusal? refusal, string otherwise)
+        Source Refused(Refusal? refusal, string otherwise)
             => Declined(refusal?.Reason ?? otherwise, refusal?.Where);
 
         if (method.IsGenericMethod || method.PartialImplementationPart is not null)
             return Declined("a compiled query is a plain method, with the chain as its body");
 
-        if (Awaited(method.ReturnType) is not { } awaited)
-            return Declined("its return type is not a Task or a ValueTask of something");
-
-        var (returnType, returned) = awaited;
+        // The terminal is the caller's, so the method hands back what the chain built. One that
+        // awaits its own terminal is the shape this surface used to have, and saying so is kinder
+        // than saying only that the type is wrong.
+        if (method.ReturnType is not INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } returned
+            || returned.ConstructedFrom.ToDisplayString(_qualified) != Queryable)
+        {
+            return Declined(
+                "a chain's method returns the IQueryable<T> it builds, and its terminal is applied "
+                + "where the method is called — ByCode(code).FirstAsync(token)");
+        }
 
         // The body has to be one expression. A method whose body is a sequence of statements does
         // something besides describe a query, and the something would be silently skipped — the
@@ -176,55 +232,110 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
 
         // One entry point, so there is one chain and no question which one the method is about.
         var entries = declaration.DescendantNodes().OfType<InvocationExpressionSyntax>()
-            .Where(call => context.SemanticModel.GetSymbolInfo(call, token).Symbol is IMethodSymbol origin
+            .Where(call => model.GetSymbolInfo(call, token).Symbol is IMethodSymbol origin
                 && EntryPoints.IsEntryPoint(origin))
             .ToList();
 
-        if (entries.Count != 1)
+        if (entries.Count != 1
+            || model.GetSymbolInfo(entries[0], token).Symbol is not IMethodSymbol entryPoint)
             return Declined("its body does not hold exactly one query");
-
-        var entry = entries[0];
-
-        if (context.SemanticModel.GetSymbolInfo(entry, token).Symbol is not IMethodSymbol entryPoint)
-            return Declined("its body does not hold exactly one query");
-
-        // The client the chain posts through has to be one the replacement can reach, and the
-        // replacement runs at the call site rather than inside the method.
-        if (entry.Expression is not MemberAccessExpressionSyntax { Expression: { } receiver }
-            || !Is(context.SemanticModel.GetTypeInfo(receiver, token).Type, HttpClient))
-            return Declined("its chain does not start from an HttpClient");
-
-        var (client, reach) = Client(receiver, method, context.SemanticModel, token);
-
-        if (client is null)
-        {
-            return Declined(
-                "the HttpClient its chain posts through cannot be reached from the call — take it "
-                + "as a parameter, or hold it on the declaring type");
-        }
 
         var unread = new Refusals();
-        var completions = QueryChainReader.Read(entry, entryPoint, context.SemanticModel, token, unread);
 
-        if (completions is not { Count: 1 })
-            return Refused(unread.First, "its chain could not be read as one query ending in this method");
+        if (QueryChainReader.ReadSource(entries[0], entryPoint, body, model, token, unread) is not { } facts)
+            return Refused(unread.First, "its chain could not be read as one query that is the whole of its body");
 
-        var facts = completions[0];
-
-        // This writes the post itself, so an endpoint it does not know about would send the
-        // request somewhere other than where the chain meant it to go.
-        if (facts.SetsEndpoint)
-            return Declined("its options name an endpoint, and the compiled call posts to the client's own");
+        // The cursors a cursor-paged query starts from are the method's own parameters.
+        if (Cursors(method, facts) is { } cursorProblem)
+            return Declined(cursorProblem);
 
         // The operation names inside a filter are the dialect's, and the ones written here are
         // the default provider's.
         if (facts.SetsFilterProvider && facts.HasFilter)
             return Declined("its options name a filter dialect other than the one this writes");
 
+        if (facts.HasOpaqueOrdering)
+            return Declined("its ordering is not a key selector written at the call");
+
+        FilterSkeletonModel? filter = null;
+        var holes = ImmutableArray<(string Type, string Binding, FilterRepeat? Each)>.Empty;
+
+        if (facts.HasFilter)
+        {
+            if (facts.HasOpaquePredicate)
+                return Declined("its filter is not a predicate written at the call");
+
+            var skeleton = FilterSkeleton.From(facts.Predicates, model, token,
+                value => Value(value, method, model, token));
+
+            if (skeleton is null)
+                return Declined("its predicate is outside the shape the compiler prints");
+
+            filter = skeleton;
+            holes = [.. skeleton.Holes.Select(hole => (hole.Type, hole.Binding!, hole.Each))];
+        }
+
+        var parameters = new List<string>();
+        var arguments = ImmutableArray.CreateBuilder<(string, string)>();
+
+        foreach (var parameter in method.Parameters)
+        {
+            if (parameter.RefKind != RefKind.None || parameter.IsParams)
+                return Declined("a ref, out or params parameter cannot be forwarded");
+
+            if (Default(parameter) is not { } rendered)
+                return Declined("a parameter's default could not be reproduced");
+
+            parameters.Add(rendered);
+            arguments.Add((parameter.Type.ToDisplayString(_signature), parameter.Name));
+        }
+
+        var variants = ImmutableArray.CreateBuilder<Variant>();
+
+        foreach (var kind in _kinds)
+            variants.Add(Compile(QueryChainReader.Terminated(facts, kind), filter, holes, method, model, token));
+
+        var acceptor = Acceptors.Find(method, model.Compilation, token, out string? unsent, out var unsentAt);
+
+        return new Source(
+            key,
+            method.Name,
+            where,
+            null,
+            null,
+            unsent,
+            unsentAt ?? where,
+            method.ContainingType.ToDisplayString(_signature),
+            method.ContainingNamespace.IsGlobalNamespace ? "" : method.ContainingNamespace.ToDisplayString(),
+            [.. Acceptors.Containers(method.ContainingType)],
+            acceptor?.Name ?? "",
+            acceptor?.IsStatic ?? false,
+            method.IsStatic,
+            returned.TypeArguments[0].ToDisplayString(_signature),
+            string.Join(", ", parameters),
+            arguments.ToImmutable(),
+            Usings(declaration, method),
+            variants.ToImmutable());
+    }
+
+    /// <summary>The request a chain posts once a caller's terminal is applied, or why it cannot be written.</summary>
+    private static Variant Compile(
+        ChainFacts facts,
+        FilterSkeletonModel? filter,
+        ImmutableArray<(string Type, string Binding, FilterRepeat? Each)> holes,
+        IMethodSymbol method,
+        SemanticModel model,
+        CancellationToken token)
+    {
+        Variant Declined(string reason, Location? at = null)
+            => new(facts.Result, reason, at, "", Reader.Root, ReplyShape.List, "", [], [], null, "", "", null);
+
+        Variant Refused(Refusal? refusal, string otherwise)
+            => Declined(refusal?.Reason ?? otherwise, refusal?.Where);
+
         // Rows are always read as the queried type. A projection runs over them afterwards, as
-        // the runtime runs it — never by reading the reply into the projected type, which would
+        // the runtime ran it — never by reading the reply into the projected type, which would
         // make a renamed or nested member read as null instead of failing.
-        var element = facts.ElementType;
         var shaped = facts.ElementType;
         Shaping? shaping = null;
 
@@ -234,103 +345,40 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
 
         if (shapes)
         {
-            if (Shaper(facts.Projection!, method, context.SemanticModel, token, out var refused) is not { } written)
+            if (Shaper(facts.Projection!, method, model, token, out var refused) is not { } written)
             {
                 return Refused(refused,
-                    "its Select reads something the replacement cannot — a local it captured, a "
-                    + "member private to the declaring type, or the row itself where the queried "
-                    + "type is wanted");
+                    "its Select reads something the replacement cannot — a member private to the "
+                    + "declaring type, or the row itself where the queried type is wanted");
             }
 
             shaping = written;
             shaped = written.Type;
         }
 
-        if (facts.HasOpaqueOrdering)
-            return Declined("its ordering is not a key selector written at the call");
+        // `Take(n)` then `FirstAsync()` asks for a page twice, and which size wins is the
+        // runtime's rule to make rather than this one's to guess.
+        if (facts.ExplicitTake && facts.Result is not (ResultKind.Sequence or ResultKind.Page))
+            return Declined("a Take in the chain and a " + facts.Result + " terminal both ask for a page");
 
-        // What the body does with the rows once they are here. Nothing, when the body is the
-        // chain itself; otherwise an expression around the awaited chain, which runs client-side
-        // over the answer and is reproduced rather than dropped. Anything else written around the
-        // chain is code this cannot account for, and the body is declined rather than the code
-        // silently skipped.
-        if (!Awaits(body, facts.End, out var awaits))
-            return Declined("its body is more than the chain it stands for");
+        if (facts.Result == ResultKind.Page && facts.Paging != Paging.Cursor)
+            return Declined("ToPageAsync reads a cursor page — set o => o.Paging = PagingKind.Cursor");
 
-        // A body that goes on to do something is reconciled against what it awaited rather than
-        // against what the method returns: the terminal decides the first, and the expression
-        // around it decides the second — which the C# compiler has already checked, since the
-        // body is the author's own and compiles where it was written.
-        var produced = awaits is null
-            ? returned
-            : context.SemanticModel.GetTypeInfo(awaits, token).Type;
-
-        if (produced is null || produced.TypeKind == TypeKind.Error)
-            return Declined("its terminal and its return type disagree — " + Expected(facts, shaped));
-
-        // `Take(n).First()` asks for a page twice, and which size wins is the runtime's rule to
-        // make rather than this one's to guess.
-        if (facts.ExplicitTake && facts.Result != ResultKind.Sequence)
-            return Declined("a Take and a result operator both ask for a page");
-
-        if (Reduction(facts, element, shaped, produced, out var resultType, out var reader, out var shape) is not { } result)
-            return Declined(
-                "its terminal and its return type disagree — " + Expected(facts, shaped));
-
-        // The rows are what the body awaited, so what it wrote around the await is written around
-        // them — the author's own expression, copied as the projection is and for the same
-        // reason: it is already C#, and it runs where the answer is.
-        if (awaits is not null)
-        {
-            if (Around(body, awaits, result, method, context.SemanticModel, token, out var unreachable)
-                is not { } written)
-            {
-                return Refused(unreachable,
-                    "what its body does with the rows reads something the replacement cannot — a "
-                    + "local it captured, or a member private to the declaring type");
-            }
-
-            result = written;
-        }
-
-        FilterSkeletonModel? filter = null;
-        var holes = ImmutableArray<(string Type, string Binding)>.Empty;
-
-        if (facts.HasFilter)
-        {
-            if (facts.HasOpaquePredicate)
-                return Declined("its filter is not a predicate written at the call");
-
-            var skeleton = FilterSkeleton.From(facts.Predicates, context.SemanticModel, token,
-                value => Value(value, method, context.SemanticModel, token));
-
-            if (skeleton is null)
-                return Declined("its predicate is outside the shape the compiler prints");
-
-            filter = skeleton;
-            holes = [.. skeleton.Holes.Select(hole => (hole.Type, hole.Binding!))];
-        }
+        string result = Reduction(facts, shaped, out var reader, out var shape);
 
         // The reply's own shape, which is the selection set seen from the other side. A chain
         // that projects needs the payload mirrored, because the projection is written against
         // those fields; one that does not is asking for the queried type, so the rows are built
         // as they are read and there is no mirror to copy out of.
         ResponseStructWriter.Model? reply = null;
-        bool generated = false;
 
-        if (facts.IsCount)
-        {
-            // Nothing to read but the connection's own field, and the generated envelope already
-            // reads it — so a count needs no row model and never falls back.
-            generated = true;
-        }
-        else
+        if (!facts.IsCount)
         {
             // Two failures wearing one message until now, and they are not the same fault: a
             // selection set that could not be derived is about the projection, and a reply that
             // could not be modelled is about the types the fields it named are declared as.
             var selection = SelectionSetWriter.Build(
-                facts.ElementType, facts.Projection, context.SemanticModel, token, out var untraceable);
+                facts.ElementType, facts.Projection, model, token, out var untraceable);
 
             if (selection is null)
                 return Refused(untraceable, "its Select could not be traced to the fields it asks for");
@@ -344,14 +392,16 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
                     "its reply could not be modelled — a field the element does not have, or a type "
                     + "with no certain read");
             }
-
-            generated = true;
         }
 
         var bindings = new List<DocumentBinding>();
 
-        if (QueryDocumentWriter.TryWrite(facts, context.SemanticModel, token, bindings, filter)
-            is not { } document)
+        // The writer declines this too, but its reason is the one an author needs: a cursor-paged
+        // field takes first/after, and there is no offset to put a Skip into (FGQL008 in the design).
+        if (facts.HasSkip && facts.Paging == Paging.Cursor)
+            return Declined("Skip is not available under cursor paging, which has no offset — use PagingKind.Offset");
+
+        if (QueryDocumentWriter.TryWrite(facts, model, token, bindings, filter) is not { } document)
             return Declined("its document could not be printed at compile time");
 
         var payload = ImmutableArray.CreateBuilder<PayloadPart>();
@@ -373,11 +423,40 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
                     continue;
 
                 case BoundValue.Order:
-                    if (Sort(facts, context.SemanticModel, token) is not { } sort)
+                    if (Sort(facts, model, token) is not { } sort)
                         return Declined("its ordering keys are not members of the element");
 
                     payload.Add(new PayloadPart(binding.Name, sort));
                     continue;
+
+                case BoundValue.After:
+                    payload.Add(new PayloadPart(binding.Name, OneValue(bound.Count)));
+                    bound.Add(("string", facts.AfterCursor!, null));
+                    continue;
+
+                case BoundValue.Before:
+                    payload.Add(new PayloadPart(binding.Name, OneValue(bound.Count)));
+                    bound.Add(("string", facts.BeforeCursor!, null));
+                    continue;
+
+                case BoundValue.TakeForward:
+                case BoundValue.TakeBackward:
+                {
+                    // Both are sent; the one for the other direction is null, which the server
+                    // reads as not given. Backward is "a [StartCursor] was passed".
+                    if (facts.TakeValue is null
+                        || Value(facts.TakeValue, method, model, token) is not { } pageSize)
+                        return Declined("its page size is not a parameter or a constant");
+
+                    string backward = "(" + facts.BeforeCursor + " is not null)";
+                    string sized = "(int?)(" + pageSize + ")";
+
+                    payload.Add(new PayloadPart(binding.Name, OneValue(bound.Count)));
+                    bound.Add(("int?", binding.Kind == BoundValue.TakeForward
+                        ? "(" + backward + " ? null : " + sized + ")"
+                        : "(" + backward + " ? " + sized + " : null)", null));
+                    continue;
+                }
 
                 case BoundValue.Take:
                 case BoundValue.Skip:
@@ -389,11 +468,11 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
                     var argument = binding.Kind == BoundValue.Take ? facts.TakeValue : facts.SkipValue;
 
                     if (argument is null
-                        || Value(argument, method, context.SemanticModel, token) is not { } size)
+                        || Value(argument, method, model, token) is not { } size)
                         return Declined("its page size is not a parameter or a constant");
 
                     payload.Add(new PayloadPart(binding.Name, OneValue(bound.Count)));
-                    bound.Add(("int", size));
+                    bound.Add(("int", size, null));
                     continue;
                 }
 
@@ -402,18 +481,46 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             }
         }
 
-        holes = bound.ToImmutable();
+        return new Variant(facts.Result, null, null, result, reader, shape, document, payload.ToImmutable(),
+            bound.ToImmutable(), shaping?.Body, shaping?.Parameter ?? "", Allocation(shaped, "source.Length"),
+            reply);
+    }
+
+    /// <summary>A terminal applied straight to a call of an attributed method, or null when this is not one.</summary>
+    /// <remarks>
+    /// A terminal given a predicate is not one: its lambda reads values the method does not take,
+    /// and <c>FGQL018</c> says so. Neither is a call whose sites cannot be intercepted.
+    /// </remarks>
+    private static Pair? Call(GeneratorSyntaxContext context, CancellationToken token)
+    {
+        var terminal = (InvocationExpressionSyntax)context.Node;
+        var source = (InvocationExpressionSyntax)((MemberAccessExpressionSyntax)terminal.Expression).Expression;
+        var model = context.SemanticModel;
+
+        if (model.GetSymbolInfo(terminal, token).Symbol is not IMethodSymbol reducer
+            || QueryChainReader.Outermost(reducer.ContainingType)?.ToDisplayString() != AsyncExtensions
+            || !_terminals.TryGetValue(reducer.Name, out var kind)
+            || terminal.ArgumentList.Arguments.Any(argument => argument.Expression is LambdaExpressionSyntax))
+            return null;
+
+        if (model.GetSymbolInfo(source, token).Symbol is not IMethodSymbol method)
+            return null;
+
+        // Only a query written as a chain is intercepted. One written as a document is a partial
+        // method whose body the other generator writes.
+        var attribute = method.GetAttributes().FirstOrDefault(
+            x => x.AttributeClass?.ToDisplayString() == Attribute);
+
+        if (attribute is null || Document(attribute) is not null)
+            return null;
 
         var parameters = new List<string>();
         string? cancellation = null;
 
-        foreach (var parameter in method.Parameters)
+        foreach (var parameter in reducer.Parameters)
         {
-            if (parameter.RefKind != RefKind.None || parameter.IsParams)
-                return Declined("a ref, out or params parameter cannot be forwarded");
-
             if (Default(parameter) is not { } rendered)
-                return Declined("a parameter's default could not be reproduced");
+                return null;
 
             parameters.Add(rendered);
 
@@ -421,11 +528,77 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
                 cancellation = parameter.Name;
         }
 
-        return new Compiled(key, method.Name, where, null, null, returnType, resultType, result, reader,
-            shape, string.Join(", ", parameters), client, cancellation, document, payload.ToImmutable(), holes,
-            shaping?.Body, shaping?.Parameter ?? "", Allocation(shaped, "source.Length"),
-            element.ToDisplayString(_signature), Usings(declaration, method), reply, generated,
-            method.IsStatic ? null : method.ContainingType.ToDisplayString(_signature), reach);
+        if (model.GetInterceptableLocation(source, token) is not { } sourceSite
+            || model.GetInterceptableLocation(terminal, token) is not { } terminalSite)
+            return null;
+
+        return new Pair(
+            method.OriginalDefinition.ToDisplayString(_key),
+            reducer.Name,
+            kind,
+            sourceSite.GetInterceptsLocationAttributeSyntax(),
+            terminalSite.GetInterceptsLocationAttributeSyntax(),
+            reducer.ReturnType.ToDisplayString(_signature),
+            string.Join(", ", parameters),
+            cancellation);
+    }
+
+    /// <summary>
+    /// What reading a reply leaves behind for a terminal, and the expression that turns it into
+    /// what the terminal promised.
+    /// </summary>
+    /// <remarks>
+    /// The terminal decides three things at once: what the server is asked for, what the reply
+    /// looks like, and what the call returns. The reductions mirror <c>ResultMaterializer.Reduce</c>,
+    /// exception messages included, so a query means what LINQ says it means.
+    /// </remarks>
+    private static string Reduction(ChainFacts facts, ITypeSymbol shaped, out Reader reader, out ReplyShape shape)
+    {
+        // A count asks the connection rather than the rows, so none are read.
+        reader = facts.IsCount ? Reader.Count
+            : facts.Result == ResultKind.Page ? Reader.CursorPage
+            : facts.Paging == Paging.None ? Reader.Root
+            : Reader.Page;
+
+        // The same decision, in the terms the reply's reader is written in: what the rows arrive
+        // wrapped in is what the document asked for them to be wrapped in.
+        shape = facts.IsCount
+            ? ReplyShape.Count
+            : facts.Result == ResultKind.Page
+            ? ReplyShape.CursorPage
+            : facts.Paging switch
+            {
+                Paging.Cursor => ReplyShape.Cursor,
+                Paging.Offset => ReplyShape.Offset,
+                _ => ReplyShape.List
+            };
+
+        const string none = "\"The query returned no elements.\"";
+        const string several = "\"The query returned more than one element.\"";
+
+        return facts.Result switch
+        {
+            ResultKind.Count => "(int)total",
+            ResultKind.LongCount => "total",
+            ResultKind.Any => "rows.Length > 0",
+            ResultKind.Sequence => "rows",
+
+            // A page carries the rows as they were shaped, and where they sit in the connection.
+            ResultKind.Page => "new global::Feather.GraphQL.GraphQLPage<" + shaped.ToDisplayString(_signature)
+                + ">(rows, reply.StartCursor, reply.EndCursor, reply.HasNextPage, reply.HasPreviousPage)",
+
+            ResultKind.First => "rows.Length > 0 ? rows[0] "
+                + ": throw new global::System.InvalidOperationException(" + none + ")",
+            ResultKind.FirstOrDefault => "rows.Length > 0 ? rows[0] : default!",
+            ResultKind.Last => "rows.Length > 0 ? rows[rows.Length - 1] "
+                + ": throw new global::System.InvalidOperationException(" + none + ")",
+            ResultKind.LastOrDefault => "rows.Length > 0 ? rows[rows.Length - 1] : default!",
+            ResultKind.Single => "rows.Length == 1 ? rows[0] "
+                + ": throw new global::System.InvalidOperationException("
+                + "rows.Length == 0 ? " + none + " : " + several + ")",
+            _ => "rows.Length == 0 ? default! : rows.Length == 1 ? rows[0] "
+                + ": throw new global::System.InvalidOperationException(" + several + ")"
+        };
     }
 
     /// <summary>
@@ -461,159 +634,6 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             && document.Length > 0
                 ? document
                 : null;
-
-    /// <summary>What a call to an attributed method needs, or null when it is not one.</summary>
-    private static CallSite? Call(GeneratorSyntaxContext context, CancellationToken token)
-    {
-        var invocation = (InvocationExpressionSyntax)context.Node;
-
-        if (context.SemanticModel.GetSymbolInfo(invocation, token).Symbol is not IMethodSymbol method)
-            return null;
-
-        // Only a query written as a chain is intercepted. One written as a document is a partial
-        // method whose body the other generator writes, and replacing its calls would leave that
-        // body unreachable rather than unnecessary.
-        var attribute = method.GetAttributes().FirstOrDefault(
-            x => x.AttributeClass?.ToDisplayString() == Attribute);
-
-        if (attribute is null || Document(attribute) is not null)
-            return null;
-
-        var location = context.SemanticModel.GetInterceptableLocation(invocation, token);
-
-        return location is null
-            ? null
-            : new CallSite(
-                method.OriginalDefinition.ToDisplayString(_key),
-                location.GetInterceptsLocationAttributeSyntax());
-    }
-
-    /// <summary>The type a <c>Task</c> or <c>ValueTask</c> carries, and how it is written.</summary>
-    private static (string Return, ITypeSymbol Returned)? Awaited(ITypeSymbol type)
-    {
-        if (type is not INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } task)
-            return null;
-
-        string definition = task.ConstructedFrom.ToDisplayString(
-            SymbolDisplayFormat.FullyQualifiedFormat.WithGenericsOptions(SymbolDisplayGenericsOptions.None));
-
-        return definition is "global::System.Threading.Tasks.Task"
-            or "global::System.Threading.Tasks.ValueTask"
-            ? (task.ToDisplayString(_signature), task.TypeArguments[0])
-            : null;
-    }
-
-    /// <summary>
-    /// Reconciles the chain's terminal with the method's return type, and says how to get from
-    /// one to the other.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The terminal decides three things at once: what the server is asked for, what the reply
-    /// looks like, and what the method is entitled to return. They have to agree, and this is
-    /// where that is checked — a <c>FirstAsync</c> chain in a method returning <c>T[]</c> is a
-    /// mistake to report rather than an invitation to be creative.
-    /// </para>
-    /// <para>
-    /// The reductions mirror <c>ResultMaterializer.Reduce</c>, exception messages included, so a
-    /// query means the same thing whether it was compiled or translated.
-    /// </para>
-    /// </remarks>
-    private static string? Reduction(
-        ChainFacts facts,
-        ITypeSymbol element,
-        ITypeSymbol shaped,
-        ITypeSymbol returned,
-        out string resultType,
-        out Reader reader,
-        out ReplyShape shape)
-    {
-        // A count asks the connection rather than the rows, so none are read.
-        reader = facts.IsCount ? Reader.Count : facts.Paging == Paging.None ? Reader.Root : Reader.Page;
-
-        // The same decision, in the terms the reply's reader is written in: what the rows arrive
-        // wrapped in is what the document asked for them to be wrapped in.
-        shape = facts.IsCount
-            ? ReplyShape.Count
-            : facts.Paging switch
-            {
-                Paging.Cursor => ReplyShape.Cursor,
-                Paging.Offset => ReplyShape.Offset,
-                _ => ReplyShape.List
-            };
-
-        // What the reply is read as is the queried type; what the method returns is what the
-        // projection made of it, and the two are only the same when there was no projection.
-        resultType = element.ToDisplayString(_signature) + "[]";
-
-        string returnedType = returned.ToDisplayString(_qualified);
-
-        if (facts.IsCount)
-        {
-            resultType = "";
-
-            return facts.Result == ResultKind.Count
-                ? returnedType == "int" ? "(int)total" : null
-                : returnedType == "long" ? "total" : null;
-        }
-
-        if (facts.Result == ResultKind.Any)
-            return returnedType == "bool" ? "rows.Length > 0" : null;
-
-        if (facts.Result == ResultKind.Sequence)
-        {
-            if (returned is IArrayTypeSymbol { Rank: 1 } array)
-            {
-                return SymbolEqualityComparer.Default.Equals(array.ElementType, shaped)
-                    ? "rows"
-                    : null;
-            }
-
-            return returned is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } list
-                && list.ConstructedFrom.ToDisplayString() == "System.Collections.Generic.List<T>"
-                && SymbolEqualityComparer.Default.Equals(list.TypeArguments[0], shaped)
-                ? "new global::System.Collections.Generic.List<" + shaped.ToDisplayString(_signature) + ">(rows)"
-                : null;
-        }
-
-        // Every other terminal returns one row, so the method has to be declared to return one.
-        if (!SymbolEqualityComparer.Default.Equals(GraphQLTypeFacts.UnwrapNullable(returned), shaped))
-            return null;
-
-        const string none = "\"The query returned no elements.\"";
-        const string several = "\"The query returned more than one element.\"";
-
-        return facts.Result switch
-        {
-            ResultKind.First => "rows.Length > 0 ? rows[0] "
-                + ": throw new global::System.InvalidOperationException(" + none + ")",
-            ResultKind.FirstOrDefault => "rows.Length > 0 ? rows[0] : default!",
-            ResultKind.Last => "rows.Length > 0 ? rows[rows.Length - 1] "
-                + ": throw new global::System.InvalidOperationException(" + none + ")",
-            ResultKind.LastOrDefault => "rows.Length > 0 ? rows[rows.Length - 1] : default!",
-            ResultKind.Single => "rows.Length == 1 ? rows[0] "
-                + ": throw new global::System.InvalidOperationException("
-                + "rows.Length == 0 ? " + none + " : " + several + ")",
-            ResultKind.SingleOrDefault => "rows.Length == 0 ? default! : rows.Length == 1 ? rows[0] "
-                + ": throw new global::System.InvalidOperationException(" + several + ")",
-            _ => null
-        };
-    }
-
-    /// <summary>What the method would have to return for its terminal, said plainly.</summary>
-    private static string Expected(ChainFacts facts, ITypeSymbol shaped)
-    {
-        string name = shaped.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
-
-        return facts.Result switch
-        {
-            ResultKind.Count => "Count needs an int",
-            ResultKind.LongCount => "LongCount needs a long",
-            ResultKind.Any => "Any needs a bool",
-            ResultKind.Sequence => "a sequence terminal needs " + name + "[] or List<" + name + ">",
-            _ => facts.Result + " needs " + name
-        };
-    }
 
     /// <summary>
     /// The imports a copied projection needs to mean what it meant where it was written.
@@ -704,55 +724,19 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
 
         var refusals = new Refusals();
 
-        if (!Copies(body, method, model, token, row: lambda.Parameters[0], excluding: null, refusals))
+        if (!Copies(body, method, model, token, row: lambda.Parameters[0], refusals))
         {
             refusal = refusals.First;
             return null;
         }
 
-        if (Written(body, null, "", model, token, refusals) is not { } written)
+        if (Written(body, model, token, refusals) is not { } written)
         {
             refusal = refusals.First;
             return null;
         }
 
         return new Shaping(produced, lambda.Parameters[0].Name, written);
-    }
-
-    /// <summary>
-    /// Re-emits what the body wrote around the chain it awaited, over the rows it awaited for.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The same copy the projection gets, one level out. A body that awaits and then does
-    /// something — joins the names, counts them, hands them to a method of its own — is doing it
-    /// client-side over the answer, so the replacement can do it in the same place: the await is
-    /// replaced by the rows, and the rest is the author's own expression.
-    /// </para>
-    /// <para>
-    /// The chain itself is exempt from the reading rules, because it is the part being replaced:
-    /// the client it posts through may be a private field, and that is reached by the accessor
-    /// rather than copied.
-    /// </para>
-    /// </remarks>
-    private static string? Around(
-        ExpressionSyntax body,
-        AwaitExpressionSyntax awaited,
-        string rows,
-        IMethodSymbol method,
-        SemanticModel model,
-        CancellationToken token,
-        out Refusal? refusal)
-    {
-        var refusals = new Refusals();
-
-        string? written = Copies(body, method, model, token, row: null, excluding: awaited, refusals)
-            ? Written(body, awaited, rows, model, token, refusals)
-            : null;
-
-        refusal = written is null ? refusals.First : null;
-
-        return written;
     }
 
     /// <summary>
@@ -778,7 +762,6 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         SemanticModel model,
         CancellationToken token,
         IParameterSymbol? row,
-        SyntaxNode? excluding,
         Refusals refusals)
     {
         // Everything the body may name: the projection's own parameter, any a nested lambda
@@ -800,11 +783,6 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
 
         foreach (var node in body.DescendantNodesAndSelf())
         {
-            // The part being replaced rather than copied, and nothing in it is read where the
-            // replacement is.
-            if (excluding?.Span.Contains(node.Span) == true)
-                continue;
-
             if (model.GetSymbolInfo(node, token).Symbol is not { } symbol)
                 continue;
 
@@ -865,13 +843,11 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
     /// <summary>The expression as the generated file spells it, or null when it cannot be.</summary>
     private static string? Written(
         ExpressionSyntax body,
-        AwaitExpressionSyntax? awaited,
-        string rows,
         SemanticModel model,
         CancellationToken token,
         Refusals refusals)
     {
-        var qualifier = new Qualifier(refusals, model, token, awaited, rows);
+        var qualifier = new Qualifier(refusals, model, token);
         var written = qualifier.Visit(body);
 
         if (!qualifier.Declined && written is not null)
@@ -880,38 +856,6 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         refusals.Note(body, "it holds a name that cannot be written out where the compiled call lands");
 
         return null;
-    }
-
-    /// <summary>
-    /// Whether the body is the chain, or an expression around the chain awaited — and which.
-    /// </summary>
-    /// <remarks>
-    /// The load-bearing distinction now that a body may be more than the chain. What the chain
-    /// stands for ends at <paramref name="end"/>, which is the outermost call the reader
-    /// recognised rather than the outermost call there is; anything written around that has to be
-    /// accounted for. One await of it is accounted for by reproducing what surrounds it. A second
-    /// await, or a body that never awaits the chain at all, is something else going on in a method
-    /// whose calls are about to stop running it.
-    /// </remarks>
-    private static bool Awaits(ExpressionSyntax body, ExpressionSyntax? end, out AwaitExpressionSyntax? awaited)
-    {
-        awaited = null;
-
-        if (end is null)
-            return false;
-
-        if (body == end)
-            return true;
-
-        foreach (var node in body.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>())
-        {
-            if (awaited is not null)
-                return false;
-
-            awaited = node;
-        }
-
-        return awaited?.Expression == end;
     }
 
     /// <summary>
@@ -980,9 +924,7 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
     private sealed class Qualifier(
         Refusals refusals,
         SemanticModel model,
-        CancellationToken token,
-        AwaitExpressionSyntax? awaited = null,
-        string rows = "") : CSharpSyntaxRewriter
+        CancellationToken token) : CSharpSyntaxRewriter
     {
         /// <summary>
         /// Set when a name binds to something that cannot be written out.
@@ -992,24 +934,6 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         /// decline this ends in can point at it rather than at the method.
         /// </remarks>
         public bool Declined { get; private set; }
-
-        /// <summary>
-        /// The chain, replaced by what it came back with.
-        /// </summary>
-        /// <remarks>
-        /// Parenthesised unless it does not need to be, because the rows may be an expression of
-        /// their own — <c>rows[0]</c>, <c>rows.Length &gt; 0</c> — and it is being substituted
-        /// into whatever the author wrote around the await, whose precedence is theirs.
-        /// </remarks>
-        public override SyntaxNode? VisitAwaitExpression(AwaitExpressionSyntax node)
-        {
-            if (node != awaited)
-                return base.VisitAwaitExpression(node);
-
-            bool bare = node.Parent is ParenthesizedExpressionSyntax || SyntaxFacts.IsValidIdentifier(rows);
-
-            return SyntaxFactory.ParseExpression(bare ? rows : "(" + rows + ")").WithTriviaFrom(node);
-        }
 
         public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node)
             => Qualify(node) ?? base.VisitIdentifierName(node);
@@ -1175,6 +1099,55 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         => [new FilterStep("", hole)];
 
     /// <summary>
+    /// Reads the method's <c>[EndCursor]</c> and <c>[StartCursor]</c> parameters into the chain,
+    /// returning why they cannot be used, or null when they can (or there are none).
+    /// </summary>
+    /// <remarks>
+    /// A cursor is the caller's to pass, so it can only be a parameter — and only a string one, on a
+    /// cursor-paged query, at most one of each.
+    /// </remarks>
+    private static string? Cursors(IMethodSymbol method, ChainFacts facts)
+    {
+        foreach (var parameter in method.Parameters)
+        {
+            bool end = HasAttribute(parameter, EndCursor);
+            bool start = HasAttribute(parameter, StartCursor);
+
+            if (!end && !start)
+                continue;
+
+            if (end && start)
+                return "'" + parameter.Name + "' is marked as both the [StartCursor] and the [EndCursor]";
+
+            if (parameter.Type.SpecialType != SpecialType.System_String)
+                return "its cursor parameter '" + parameter.Name + "' is not a string";
+
+            if (facts.Paging != Paging.Cursor)
+                return "[StartCursor] and [EndCursor] need cursor paging — set o => o.Paging = PagingKind.Cursor";
+
+            if (end)
+            {
+                if (facts.AfterCursor is not null)
+                    return "more than one parameter is marked [EndCursor]";
+
+                facts.AfterCursor = parameter.Name;
+            }
+            else
+            {
+                if (facts.BeforeCursor is not null)
+                    return "more than one parameter is marked [StartCursor]";
+
+                facts.BeforeCursor = parameter.Name;
+            }
+        }
+
+        return null;
+
+        static bool HasAttribute(IParameterSymbol parameter, string name)
+            => parameter.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == name);
+    }
+
+    /// <summary>
     /// The code a comparison's value is read from at the call, or null when there is none.
     /// </summary>
     /// <remarks>
@@ -1196,139 +1169,6 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         return model.GetConstantValue(expression, token) is { HasValue: true, Value: var value }
             ? Constant(value)
             : null;
-    }
-
-    /// <summary>
-    /// How the replacement reaches the client the chain posts through.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A parameter is simply forwarded — the caller passes it, so the replacement has it. A member
-    /// of the declaring type is read off the receiver, which an interceptor for an instance method
-    /// is handed; but only when it is a member the generated file can see, because that file is
-    /// somewhere else and a private field is private to everyone including it.
-    /// </para>
-    /// <para>
-    /// This is the one place the two ways of declaring a query genuinely differ. A document is
-    /// implemented <em>inside</em> the declaring type, so it can read anything the type declares;
-    /// a chain is replaced at the call site, so it can read only what the call site could. A chain
-    /// over a private field keeps its body and runs, which is the right answer rather than a
-    /// worse one.
-    /// </para>
-    /// </remarks>
-    private static (string? Expression, Accessor? Reach) Client(
-        ExpressionSyntax receiver,
-        IMethodSymbol method,
-        SemanticModel model,
-        CancellationToken token)
-    {
-        switch (receiver)
-        {
-            case IdentifierNameSyntax identifier:
-            {
-                if (Bound(identifier, method, model, token) is { } parameter)
-                    return (parameter, null);
-
-                // A member named without `this.`, or a primary constructor's parameter, which for
-                // a method of the type is in scope the same way.
-                return Held(model.GetSymbolInfo(identifier, token).Symbol, method, model);
-            }
-
-            // `this.Client`, said in full.
-            case MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } access:
-                return Held(model.GetSymbolInfo(access, token).Symbol, method, model);
-
-            default:
-                return (null, null);
-        }
-    }
-
-    /// <summary>How something the declaring type holds is named from the replacement.</summary>
-    /// <remarks>
-    /// Three ways, in order of what costs least. A member the generated file can see is named
-    /// outright. One it cannot is reached through an accessor the runtime binds. A parameter of
-    /// the primary constructor is neither — it is a field the compiler made, under a name no C#
-    /// can write — so it is reached the same way, by the name it has in metadata.
-    /// </remarks>
-    private static (string? Expression, Accessor? Reach) Held(
-        ISymbol? symbol,
-        IMethodSymbol method,
-        SemanticModel model)
-    {
-        if (symbol is IParameterSymbol captured)
-            return Captured(captured, method);
-
-        if (symbol is not (IFieldSymbol or IPropertySymbol))
-            return (null, null);
-
-        // A static member is reached through its type; an instance one through the receiver the
-        // interceptor is handed, which is the method's own `this`.
-        if (symbol.IsStatic)
-        {
-            return model.Compilation.IsSymbolAccessibleWithin(symbol, model.Compilation.Assembly)
-                ? (symbol.ContainingType.ToDisplayString(_signature) + "." + symbol.Name, null)
-                : (null, null);
-        }
-
-        if (method.IsStatic)
-            return (null, null);
-
-        if (model.Compilation.IsSymbolAccessibleWithin(symbol, model.Compilation.Assembly))
-            return ("receiver." + symbol.Name, null);
-
-        // Out of reach by name, but not out of reach: a field has metadata an accessor can bind
-        // to. A property does not, in the same way — its getter is a method — so it is declined
-        // rather than guessed at.
-        return symbol is IFieldSymbol field ? Accessed(field, field.Name, method) : (null, null);
-    }
-
-    /// <summary>
-    /// The field standing behind a captured primary constructor parameter.
-    /// </summary>
-    /// <remarks>
-    /// Found among the type's own members rather than spelled out from the parameter's name: how a
-    /// compiler writes a capture is its business, and reading the name it actually used is the
-    /// difference between working and working until it changes.
-    /// </remarks>
-    private static (string? Expression, Accessor? Reach) Captured(
-        IParameterSymbol parameter,
-        IMethodSymbol method)
-    {
-        if (method.IsStatic
-            || parameter.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.Constructor } constructor
-            || !SymbolEqualityComparer.Default.Equals(constructor.ContainingType, method.ContainingType))
-            return (null, null);
-
-        foreach (var member in method.ContainingType.GetMembers())
-        {
-            if (member is IFieldSymbol field
-                && !field.CanBeReferencedByName
-                && SymbolEqualityComparer.Default.Equals(field.Type, parameter.Type)
-                && field.Name.Contains(parameter.Name))
-                return Accessed(field, field.Name, method);
-        }
-
-        return (null, null);
-    }
-
-    /// <summary>An accessor for one field, and the call that reads it.</summary>
-    private static (string? Expression, Accessor? Reach) Accessed(
-        IFieldSymbol field,
-        string name,
-        IMethodSymbol method)
-    {
-        // An accessor names its declaring type, and a generic one cannot be named once for all of
-        // its instantiations.
-        if (method.ContainingType.IsGenericType)
-            return (null, null);
-
-        var reach = new Accessor(
-            "Client",
-            name,
-            method.ContainingType.ToDisplayString(_signature),
-            field.Type.ToDisplayString(_signature));
-
-        return ("Client(receiver)", reach);
     }
 
     /// <summary>The parameter an identifier names, or null when it names something else.</summary>
@@ -1404,54 +1244,186 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions
             & ~SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
+    /// <summary>
+    /// Runs the projection over the rows, once each, in place of the sequence that was read.
+    /// </summary>
+    /// <remarks>
+    /// A loop rather than <c>Select</c>: the length is known, so the result is allocated once and
+    /// filled, with no enumerator and no intermediate. The body is the author's own — the row is
+    /// bound to a local under the name their lambda gave it, and what follows is what they wrote.
+    /// </remarks>
+    private static void Shape(StringBuilder builder, Variant query)
+    {
+        if (query.Shaper is not { } projection)
+            return;
+
+        builder.Append("            var rows = new ").Append(query.ShapedRows).Append(";\n")
+            .Append("\n")
+            .Append("            for (int i = 0; i < source.Length; i++)\n")
+            .Append("            {\n")
+            .Append("                var ").Append(query.ShaperParameter).Append(" = source[i];\n")
+            .Append("\n")
+            .Append("                rows[i] = ").Append(projection).Append(";\n")
+            .Append("            }\n\n");
+    }
+
     private static void Emit(
         SourceProductionContext context,
-        ImmutableArray<Compiled> compiled,
-        ImmutableArray<CallSite> calls)
+        ImmutableArray<Source> sources,
+        ImmutableArray<Pair> pairs)
     {
-        if (compiled.IsDefaultOrEmpty)
+        if (sources.IsDefaultOrEmpty)
             return;
 
-        foreach (var query in compiled.Distinct().Where(x => x.Declined is not null))
+        foreach (var source in sources.Distinct())
         {
-            context.ReportDiagnostic(Diagnostic.Create(
-                GraphQLDiagnostics.NotCompiled, query.DeclinedAt ?? query.Where, query.Name, query.Declined));
+            if (source.Declined is not null)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    GraphQLDiagnostics.NotCompiled, source.DeclinedAt ?? source.Where, source.Name, source.Declined));
+            }
+            else if (source.Unsent is not null)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    GraphQLDiagnostics.NotSent, source.UnsentAt ?? source.Where, source.Name, source.Unsent));
+            }
         }
 
-        var sites = calls.Distinct()
-            .GroupBy(call => call.Key)
-            .ToDictionary(group => group.Key, group => group.Select(call => call.Attribute).ToList());
+        var called = pairs.Distinct()
+            .GroupBy(pair => pair.Key)
+            .ToDictionary(group => group.Key, group => group.ToList());
 
-        // A method nobody calls has nothing to intercept, and an interceptor with no location
-        // does not compile.
-        var queries = compiled.Distinct()
-            .Where(query => query.Declined is null && sites.ContainsKey(query.Key))
-            .ToList();
-
-        if (queries.Count == 0)
-            return;
+        var written = new List<Source>();
 
         // A file each, rather than one file for all of them. A compiled projection is the
         // author's own source, so the file it lands in has to carry the imports its own file had
         // — and two queries from two files may import names that collide.
         int index = 0;
-        foreach (var query in queries.OrderBy(x => x.Key, StringComparer.Ordinal))
+        foreach (var source in sources.Distinct()
+                     .Where(x => x.Declined is null && x.Unsent is null && called.ContainsKey(x.Key))
+                     .OrderBy(x => x.Key, StringComparer.Ordinal))
         {
+            // A terminal the chain cannot be compiled for is reported where it was asked for, and
+            // only there: the same chain may be perfectly good under every other terminal.
+            var usable = new List<Pair>();
+
+            foreach (var pair in called[source.Key])
+            {
+                var variant = source.Variants.First(v => v.Kind == pair.Kind);
+
+                if (variant.Declined is null)
+                {
+                    usable.Add(pair);
+                    continue;
+                }
+
+                context.ReportDiagnostic(Diagnostic.Create(
+                    GraphQLDiagnostics.NotCompiled,
+                    variant.DeclinedAt ?? source.Where,
+                    source.Name,
+                    "with " + pair.Terminal + ", " + variant.Declined));
+            }
+
+            if (usable.Count == 0)
+                continue;
+
             context.AddSource(
                 "GraphQLCompiledQuery" + index + ".g.cs",
-                SourceText.From(File(query, sites[query.Key], index), Encoding.UTF8));
+                SourceText.From(File(source, usable, index), Encoding.UTF8));
 
+            written.Add(source);
             index++;
+        }
+
+        // One sender per type, however many of its queries were compiled.
+        foreach (var owner in written.GroupBy(source => source.Owner))
+        {
+            var first = owner.First();
+
+            context.AddSource(
+                "GraphQLAcceptor." + Hint(first) + ".g.cs",
+                SourceText.From(Stub(first), Encoding.UTF8));
         }
     }
 
-    /// <summary>One compiled query's file: the replacement, and the payload it posts.</summary>
-    private static string File(Compiled query, List<string> sites, int index)
+    /// <summary>A file name that says which type it belongs to, with what a file name cannot carry folded away.</summary>
+    private static string Hint(Source source)
+    {
+        var builder = new StringBuilder();
+
+        foreach (char c in source.Owner.Replace("global::", ""))
+            builder.Append(char.IsLetterOrDigit(c) || c == '.' ? c : '_');
+
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// The method a type's compiled queries are sent through, added to the type itself.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Inside the type because the acceptor is usually private, and the interceptors are
+    /// somewhere else: a part of the type can read what the type holds, and nothing else can.
+    /// </para>
+    /// <para>
+    /// What it calls is the acceptor's <c>SendGraphQLAsync</c>, bound the way any extension method
+    /// is: the provider that declares one for the acceptor's type is what sends the request. This
+    /// file imports the namespace providers declare it in, and names nothing else.
+    /// </para>
+    /// </remarks>
+    private static string Stub(Source source)
+    {
+        var builder = new StringBuilder("// <auto-generated/>\n#nullable enable\n\n")
+            .Append("using global::").Append(Acceptors.Namespace).Append(";\n\n");
+
+        string indent = "";
+
+        if (source.Namespace.Length > 0)
+        {
+            builder.Append("namespace ").Append(source.Namespace).Append("\n{\n");
+            indent = "    ";
+        }
+
+        foreach (string container in source.Containers)
+        {
+            builder.Append(indent).Append(container).Append('\n').Append(indent).Append("{\n");
+            indent += "    ";
+        }
+
+        builder
+            .Append(indent).Append("/// <summary>Hands a compiled query's request to this type's acceptor.</summary>\n")
+            .Append(indent).Append("[global::System.ComponentModel.EditorBrowsable(")
+            .Append("global::System.ComponentModel.EditorBrowsableState.Never)]\n")
+            .Append(indent).Append("internal ").Append(source.AcceptorIsStatic ? "static " : "")
+            .Append("global::System.Threading.Tasks.ValueTask<TResult> ").Append(Sender).Append("<TResult>(\n")
+            .Append(indent).Append("    global::System.ReadOnlyMemory<byte> body,\n")
+            .Append(indent).Append("    global::Feather.GraphQL.Serialization.GraphQLReplyParser<TResult> parse,\n")
+            .Append(indent).Append("    global::System.Threading.CancellationToken cancellationToken)\n")
+            .Append(indent).Append("    => ").Append(source.Acceptor).Append('.').Append(Acceptors.Send)
+            .Append("(body, parse, cancellationToken);\n");
+
+        foreach (var _ in source.Containers)
+        {
+            indent = indent.Substring(4);
+            builder.Append(indent).Append("}\n");
+        }
+
+        if (source.Namespace.Length > 0)
+            builder.Append("}\n");
+
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// One compiled query's file: the replacement for each call, the replacement for each
+    /// terminal, and the reader each terminal reads its reply with.
+    /// </summary>
+    private static string File(Source source, List<Pair> pairs, int index)
     {
         var builder = new StringBuilder("// <auto-generated/>\n#nullable enable\n\n");
 
-        if (query.Usings.Length > 0)
-            builder.Append(query.Usings).Append("\n\n");
+        if (source.Usings.Length > 0)
+            builder.Append(source.Usings).Append("\n\n");
 
         builder.Append("""
             namespace System.Runtime.CompilerServices
@@ -1471,46 +1443,175 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             namespace Feather.GraphQL.Linq.Generated
             {
                 /// <summary>
-                /// One compiled query, replacing every call to the method whose chain it was
-                /// written from. The chain itself never runs.
+                /// One compiled query: every call to the method whose chain it was written from,
+                /// and every terminal applied to one. The chain itself never runs.
                 /// </summary>
                 file static class CompiledQueries
                 {
 
             """);
 
-        Method(builder, query, sites, index);
-        Reach(builder, query);
+        string call = source.Name + "_Call";
+
+        Called(builder, source, call, pairs.Select(p => p.SourceSite).Distinct().ToList(), index);
+
+        var terminals = pairs.GroupBy(pair => pair.Terminal).OrderBy(group => group.Key, StringComparer.Ordinal);
+
+        foreach (var terminal in terminals)
+        {
+            var variant = source.Variants.First(v => v.Kind == terminal.First().Kind);
+
+            Terminal(builder, source, variant, call, terminal.First(), [.. terminal.Select(p => p.TerminalSite)], index);
+        }
 
         builder.Append("    }\n\n");
 
-        ResponseStructWriter.Write(builder, query.Reply, query.Name, query.Shape);
-        Parser(builder, query);
+        Holder(builder, source, call);
+
+        foreach (var variant in terminals.Select(group => source.Variants.First(v => v.Kind == group.First().Kind)).Distinct())
+        {
+            string prefix = Prefix(source, variant);
+
+            var reply = variant.Reply is { } described
+                ? ResponseStructWriter.Rename(described, source.Name, prefix)
+                : null;
+
+            ResponseStructWriter.Write(builder, reply, prefix, variant.Shape);
+            Parser(builder, source, variant, prefix, reply);
+        }
 
         return builder.Append("}\n").ToString();
     }
 
-    /// <summary>The replacement for one method: post the document, read the reply, return it.</summary>
-    private static void Method(StringBuilder builder, Compiled query, List<string> sites, int index)
+    /// <summary>What one variant's generated types are called.</summary>
+    /// <remarks>
+    /// The method's own name, so generated code is findable from the code that caused it, and the
+    /// terminal's kind, since two terminals over one chain read two different replies.
+    /// </remarks>
+    private static string Prefix(Source source, Variant variant) => source.Name + "_" + variant.Kind;
+
+    /// <summary>
+    /// The replacement for a call to the method: keep the arguments, run nothing.
+    /// </summary>
+    /// <remarks>
+    /// The method's own body would build the expression tree this exists to avoid. What the
+    /// terminal needs from the call is its arguments, and the instance it was made on — which is
+    /// where the query is sent from.
+    /// </remarks>
+    private static void Called(StringBuilder builder, Source source, string call, List<string> sites, int index)
     {
-        string token = query.CancellationToken ?? "default";
+        foreach (string site in sites)
+            builder.Append("        ").Append(site).Append('\n');
+
+        builder.Append("        public static global::System.Linq.IQueryable<").Append(source.Element)
+            .Append("> Called").Append(index).Append('(');
+
+        if (!source.IsStatic)
+        {
+            builder.Append("this ").Append(source.Owner).Append(" receiver")
+                .Append(source.Parameters.Length > 0 ? ", " : "");
+        }
+
+        builder.Append(source.Parameters).Append(")\n")
+            .Append("            => new ").Append(call).Append('(')
+            .Append(string.Join(", ", (source.IsStatic ? Enumerable.Empty<string>() : ["receiver"])
+                .Concat(source.Arguments.Select(a => a.Name))))
+            .Append(");\n\n");
+    }
+
+    /// <summary>
+    /// What a call to the method is replaced with: its arguments, held for the terminal.
+    /// </summary>
+    /// <remarks>
+    /// A queryable only so that it can stand where the call's result stood. Nothing composes it
+    /// and nothing enumerates it — the terminal is replaced too — so every member of the interface
+    /// says so if it is reached some way the compiler did not see.
+    /// </remarks>
+    private static void Holder(StringBuilder builder, Source source, string call)
+    {
+        const string refusal = "throw new global::System.NotSupportedException("
+            + "\"A compiled query runs only through the terminal applied to its call.\")";
+
+        string element = source.Element;
+
+        builder.Append("    /// <summary>A call to <c>").Append(source.Name)
+            .Append("</c>, held for the terminal that runs it.</summary>\n")
+            .Append("    file sealed class ").Append(call).Append(" : global::System.Linq.IQueryable<")
+            .Append(element).Append(">\n")
+            .Append("    {\n");
+
+        if (!source.IsStatic)
+            builder.Append("        public readonly ").Append(source.Owner).Append(" __receiver;\n");
+
+        foreach (var (type, name) in source.Arguments)
+            builder.Append("        public readonly ").Append(type).Append(" @").Append(name).Append(";\n");
+
+        var fields = new List<(string Type, string Name)>();
+
+        if (!source.IsStatic)
+            fields.Add((source.Owner, "__receiver"));
+
+        fields.AddRange(source.Arguments);
+
+        builder.Append('\n')
+            .Append("        public ").Append(call).Append('(')
+            .Append(string.Join(", ", fields.Select(f => f.Type + " @" + f.Name))).Append(")\n")
+            .Append("        {\n");
+
+        foreach (var (_, name) in fields)
+            builder.Append("            this.@").Append(name).Append(" = @").Append(name).Append(";\n");
+
+        builder.Append("        }\n\n")
+            .Append("        global::System.Type global::System.Linq.IQueryable.ElementType => typeof(")
+            .Append(element).Append(");\n")
+            .Append("        global::System.Linq.Expressions.Expression global::System.Linq.IQueryable.Expression => ")
+            .Append(refusal).Append(";\n")
+            .Append("        global::System.Linq.IQueryProvider global::System.Linq.IQueryable.Provider => ")
+            .Append(refusal).Append(";\n")
+            .Append("        public global::System.Collections.Generic.IEnumerator<").Append(element)
+            .Append("> GetEnumerator() => ").Append(refusal).Append(";\n")
+            .Append("        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() => ")
+            .Append(refusal).Append(";\n")
+            .Append("    }\n\n");
+    }
+
+    /// <summary>
+    /// The replacement for one terminal: write the request from the call's arguments, hand it to
+    /// the type's acceptor, read the reply, reduce it.
+    /// </summary>
+    private static void Terminal(
+        StringBuilder builder,
+        Source source,
+        Variant variant,
+        string call,
+        Pair pair,
+        List<string> sites,
+        int index)
+    {
+        string token = pair.CancellationToken ?? "default";
+        string prefix = Prefix(source, variant);
 
         foreach (string site in sites)
             builder.Append("        ").Append(site).Append('\n');
 
-        builder.Append("        public static async ").Append(query.ReturnType)
-            .Append(" Compiled").Append(index).Append('(');
+        builder.Append("        public static async ").Append(pair.Returns).Append(' ')
+            .Append(pair.Terminal).Append(index)
+            .Append("(this global::System.Linq.IQueryable<").Append(source.Element).Append("> __source")
+            .Append(pair.Parameters.Length > 0 ? ", " : "").Append(pair.Parameters).Append(")\n")
+            .Append("        {\n")
+            .Append("            var __call = (").Append(call).Append(")__source;\n");
 
-        if (query.Receiver is { } receiver)
+        // The method's parameters, under their own names, because that is what the document's
+        // values and the projection were written against.
+        foreach (var (type, name) in source.Arguments)
         {
-            builder.Append("this ").Append(receiver).Append(" receiver")
-                .Append(query.Parameters.Length > 0 ? ", " : "");
+            builder.Append("            ").Append(type).Append(" @").Append(name)
+                .Append(" = __call.@").Append(name).Append(";\n");
         }
 
-        var plan = Body(query);
+        var plan = Body(variant);
 
-        builder.Append(query.Parameters).Append(")\n")
-            .Append("        {\n")
+        builder.Append('\n')
             .Append("            // The envelope, the document and the shape of the variables are constants the\n")
             .Append("            // compiler printed; only the values between them are written here.\n")
             .Append("            using var body = global::Feather.GraphQL.Serialization.PooledBody.Rent(")
@@ -1518,116 +1619,103 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
 
         plan.Emit(builder, "            ", "body");
 
-        builder.Append('\n')
-            .Append("            using var response = await global::Feather.GraphQL.Http.HttpExtensions")
-            .Append(".PostGraphQLBodyAsync(").Append(query.Client).Append(",\n")
-            .Append("                body.Written,\n")
-            .Append("                null,\n")
-            .Append("                ").Append(token).Append(").ConfigureAwait(false);\n\n")
-            .Append("            ");
+        string sender = (source.AcceptorIsStatic ? source.Owner : "__call.__receiver") + "." + Sender;
+
+        builder.Append('\n').Append("            ");
 
         // A count reads the connection's own field and never sees a row; everything else reads
         // rows, from inside the paging wrapper when there is one.
-        if (query.Read == Reader.Count)
+        if (variant.Read == Reader.CursorPage)
         {
-            // A reply with no count is a server that does not expose one, which is a different
-            // failure from a collection with nothing in it and is reported rather than returned.
-            builder.Append("long total = await global::Feather.GraphQL.Http.HttpExtensions")
-                .Append(".ReadGraphQLReplyAsync(response, ").Append(query.Name).Append("_Parser.ParseCount, ")
-                .Append(token).Append(").ConfigureAwait(false)\n")
-                .Append("                ?? throw new global::Feather.GraphQL.Http.GraphQLHttpException(")
-                .Append("null, response);\n\n");
+            // A page keeps the reply, whose pageInfo the result is built from once the rows are shaped.
+            builder.Append("var reply = await ").Append(sender).Append("(body.Written, ")
+                .Append(prefix).Append("_Parser.ParsePage, ").Append(token).Append(").ConfigureAwait(false);\n")
+                .Append("            var ").Append(variant.Shaper is null ? "rows" : "source").Append(" = reply.Rows;\n\n");
+
+            Shape(builder, variant);
+        }
+        else if (variant.Read == Reader.Count)
+        {
+            // The parser says a reply with no count carried no data, which the transport reports
+            // as it reports any other reply without an answer. This is for one that does not.
+            builder.Append("long total = await ").Append(sender).Append("(body.Written, ")
+                .Append(prefix).Append("_Parser.ParseCount, ").Append(token).Append(").ConfigureAwait(false)\n")
+                .Append("                ?? throw new global::System.InvalidOperationException(")
+                .Append("\"The reply carried no totalCount.\");\n\n");
         }
         else
         {
             // The generated parser reads this query's own reply: no contract to resolve, and
             // nothing materialized that is not the answer. A projection still shapes afterwards,
             // over rows that mirror the payload rather than over the queried type.
-            builder.Append("var ").Append(query.Shaper is null ? "rows" : "source")
-                .Append(" = await global::Feather.GraphQL.Http.HttpExtensions")
-                .Append(".ReadGraphQLReplyAsync(response, ").Append(query.Name).Append("_Parser.Parse, ")
+            builder.Append("var ").Append(variant.Shaper is null ? "rows" : "source").Append(" = await ")
+                .Append(sender).Append("(body.Written, ").Append(prefix).Append("_Parser.Parse, ")
                 .Append(token).Append(").ConfigureAwait(false);\n\n");
 
-            Shape(builder, query);
+            Shape(builder, variant);
         }
 
-        builder.Append("            return ").Append(query.Result).Append(";\n")
+        // The one terminal whose answer is not the reduction's own type.
+        string result = pair.Terminal == "ToListAsync"
+            ? "new global::System.Collections.Generic.List<" + source.Element + ">(rows)"
+            : variant.Result;
+
+        builder.Append("            return ").Append(result).Append(";\n")
             .Append("        }\n\n");
     }
 
     /// <summary>
-    /// Writes the accessor that reaches a client the replacement cannot name.
+    /// Writes the parser the acceptor hands one variant's reply to.
     /// </summary>
     /// <remarks>
-    /// Bound by the runtime against the field's metadata: no reflection, nothing to trim away, and
-    /// nothing decided at run time — which is what lets a query over a private field, or over a
-    /// captured primary constructor parameter, compile like any other.
-    /// </remarks>
-    private static void Reach(StringBuilder builder, Compiled query)
-    {
-        if (query.Reach is not { } reach)
-            return;
-
-        builder.Append("        /// <summary>Reads the client <c>").Append(reach.Owner)
-            .Append("</c> holds, which is private to it.</summary>\n")
-            .Append("        [global::System.Runtime.CompilerServices.UnsafeAccessor(\n")
-            .Append("            global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field,\n")
-            .Append("            Name = ").Append(Literal(reach.Field)).Append(")]\n")
-            .Append("        private static extern ref ").Append(reach.Type).Append(' ')
-            .Append(reach.Method).Append("(").Append(reach.Owner).Append(" receiver);\n\n");
-    }
-
-    /// <summary>
-    /// Writes the parser the transport hands this query's bytes to.
-    /// </summary>
-    /// <remarks>
-    /// The whole of what the transport knows about a compiled read: a method taking the reply's
+    /// The whole of what a transport knows about a compiled read: a method taking the reply's
     /// bytes and giving back the rows, with the envelope's two answers as out parameters. What it
     /// does inside is this query's own generated reader, which nothing outside this file names.
     /// </remarks>
-    private static void Parser(StringBuilder builder, Compiled query)
+    private static void Parser(
+        StringBuilder builder, Source source, Variant variant, string prefix, ResponseStructWriter.Model? reply)
     {
-        bool count = query.Reply is null;
+        bool count = reply is null;
 
-        builder.Append("    /// <summary>Reads one reply to <c>").Append(query.Name)
-            .Append("</c>.</summary>\n")
-            .Append("    file static class ").Append(query.Name).Append("_Parser\n")
-            .Append("    {\n")
-            .Append("        public static ").Append(count ? "long?" : query.Reply!.Name + "[]")
+        builder.Append("    /// <summary>Reads one reply to <c>").Append(source.Name).Append("</c> under ")
+            .Append(variant.Kind).Append(".</summary>\n")
+            .Append("    file static class ").Append(prefix).Append("_Parser\n")
+            .Append("    {\n");
+
+        if (variant.Read == Reader.CursorPage)
+        {
+            builder.Append("        public static ").Append(prefix).Append("_Reply ParsePage(\n")
+                .Append("            global::System.ReadOnlySpan<byte> json,\n")
+                .Append("            out bool hasData,\n")
+                .Append("            out bool hasErrors)\n")
+                .Append("        {\n")
+                .Append("            var reply = ").Append(prefix).Append("_Reply.Read(json);\n\n")
+                .Append("            hasData = reply.HasData;\n")
+                .Append("            hasErrors = reply.HasErrors;\n\n")
+                .Append("            return reply;\n")
+                .Append("        }\n")
+                .Append("    }\n\n");
+
+            return;
+        }
+
+        builder.Append("        public static ").Append(count ? "long?" : reply!.Name + "[]")
             .Append(count ? " ParseCount(\n" : " Parse(\n")
             .Append("            global::System.ReadOnlySpan<byte> json,\n")
             .Append("            out bool hasData,\n")
             .Append("            out bool hasErrors)\n")
             .Append("        {\n")
-            .Append("            var reply = ").Append(query.Name).Append("_Reply.Read(json);\n\n")
-            .Append("            hasData = reply.HasData;\n")
+            .Append("            var reply = ").Append(prefix).Append("_Reply.Read(json);\n\n");
+
+        // A count with no totalCount in it answered nothing, however much data it carried: the
+        // transport is told so, and reports it the way it reports any reply with no answer.
+        builder.Append(count
+                ? "            hasData = reply.HasData && reply.TotalCount is not null;\n"
+                : "            hasData = reply.HasData;\n")
             .Append("            hasErrors = reply.HasErrors;\n\n")
             .Append("            return reply.").Append(count ? "TotalCount" : "Rows").Append(";\n")
             .Append("        }\n")
             .Append("    }\n\n");
-    }
-
-    /// <summary>
-    /// Runs the projection over the rows, once each, in place of the sequence that was read.
-    /// </summary>
-    /// <remarks>
-    /// A loop rather than <c>Select</c>: the length is known, so the result is allocated once and
-    /// filled, with no enumerator and no intermediate. The body is the author's own — the row is
-    /// bound to a local under the name their lambda gave it, and what follows is what they wrote.
-    /// </remarks>
-    private static void Shape(StringBuilder builder, Compiled query)
-    {
-        if (query.Shaper is not { } projection)
-            return;
-
-        builder.Append("            var rows = new ").Append(query.ShapedRows).Append(";\n")
-            .Append("\n")
-            .Append("            for (int i = 0; i < source.Length; i++)\n")
-            .Append("            {\n")
-            .Append("                var ").Append(query.ShaperParameter).Append(" = source[i];\n")
-            .Append("\n")
-            .Append("                rows[i] = ").Append(projection).Append(";\n")
-            .Append("            }\n\n");
     }
 
     /// <summary>
@@ -1639,15 +1727,15 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
     /// ordering. What is left for run time is the values themselves, which are the arguments the
     /// intercepted call was given.
     /// </remarks>
-    private static BodyPlan Body(Compiled query)
+    private static BodyPlan Body(Variant variant)
     {
         var plan = new BodyPlan();
 
         plan.Const("{");
         plan.Property("query");
-        plan.Text(query.Document);
+        plan.Text(variant.Document);
 
-        if (query.Payload.IsEmpty)
+        if (variant.Payload.IsEmpty)
         {
             plan.Const("}");
 
@@ -1658,9 +1746,9 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         plan.Property("variables");
         plan.Const("{");
 
-        for (int i = 0; i < query.Payload.Length; i++)
+        for (int i = 0; i < variant.Payload.Length; i++)
         {
-            var part = query.Payload[i];
+            var part = variant.Payload[i];
 
             plan.Separated(i);
             plan.Property(part.Name);
@@ -1669,8 +1757,10 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             {
                 if (step.Hole < 0)
                     plan.Const(step.Json);
+                else if (variant.Holes[step.Hole].Each is { } each)
+                    plan.Each(variant.Holes[step.Hole].Binding, each.Prefix, each.Suffix);
                 else
-                    plan.Value(query.Holes[step.Hole].Binding);
+                    plan.Value(variant.Holes[step.Hole].Binding);
             }
         }
 
@@ -1678,7 +1768,4 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
 
         return plan;
     }
-
-    private static string Literal(string value)
-        => SyntaxFactory.Literal(value).ToFullString();
 }

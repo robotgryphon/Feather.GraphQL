@@ -64,9 +64,8 @@ public static class GraphQLWhereExtensions
         /// </remarks>
         /// <example>
         /// <code>
-        /// client.CreateQueryable&lt;Country&gt;()
-        ///     .Where((CountryFilter f) => f.Continent == "Europe")
-        ///     .ToListAsync(ct);
+        /// GraphQLQueryable.For&lt;Country&gt;("countries")
+        ///     .Where((CountryFilter f) => f.Continent == "Europe");
         /// </code>
         /// </example>
         public IQueryable<T> Where<TFilter>(Expression<Func<TFilter, bool>> predicate)
@@ -87,9 +86,8 @@ public static class GraphQLWhereExtensions
         /// </remarks>
         /// <example>
         /// <code>
-        /// client.CreateQueryable&lt;Country&gt;()
-        ///     .Where("filter", (CountryFilter f) => f.Continent == "Europe")
-        ///     .ToListAsync(ct);
+        /// GraphQLQueryable.For&lt;Country&gt;("countries")
+        ///     .Where("filter", (CountryFilter f) => f.Continent == "Europe");
         /// </code>
         /// </example>
         public IQueryable<T> Where<TFilter>(string argumentName, Expression<Func<TFilter, bool>> predicate)
@@ -109,9 +107,8 @@ public static class GraphQLWhereExtensions
         /// <param name="predicate">The predicate, written against <typeparamref name="T"/>.</param>
         /// <example>
         /// <code>
-        /// client.CreateQueryable&lt;Person&gt;()
-        ///     .Where("filter", p => p.Age > 30)
-        ///     .ToListAsync(ct);
+        /// GraphQLQueryable.For&lt;Person&gt;("people")
+        ///     .Where("filter", p => p.Age > 30);
         /// </code>
         /// </example>
         public IQueryable<T> Where(string argumentName, Expression<Func<T, bool>> predicate)

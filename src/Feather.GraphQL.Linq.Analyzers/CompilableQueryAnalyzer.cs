@@ -12,20 +12,17 @@ namespace Feather.GraphQL.Linq.Analyzers;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A compiled query is a <c>[GraphQLQuery]</c> method whose call sites the compiler replaces. Two
-/// things defeat that, and neither says anything today: a chain written somewhere that is not such
-/// a method, and a call that is not a call.
-/// </para>
-/// <para>
-/// Warnings for now. The runtime translation still exists, so both still work — they work the slow
-/// way, which is the thing being measured before it is removed. When it goes, these become the two
-/// errors that say so.
+/// A compiled chain is a <c>[GraphQLQuery]</c> method returning the queryable, and what the
+/// compiler replaces is a call to it with an async terminal applied straight to the call. Two
+/// things defeat that, and nothing else would say anything until the query threw: a chain written
+/// somewhere that is not such a method, and a call to one that is not run by a terminal there.
 /// </para>
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
 {
     private const string Attribute = "Feather.GraphQL.GraphQLQueryAttribute";
+    private const string AsyncExtensions = "Feather.GraphQL.Linq.Query.GraphQLAsyncQueryableExtensions";
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         ImmutableArray.Create(GraphQLDiagnostics.NotIsolated, GraphQLDiagnostics.NotInvoked);
@@ -61,24 +58,13 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
         context.ReportDiagnostic(Diagnostic.Create(GraphQLDiagnostics.NotIsolated, invocation.GetLocation()));
     }
 
-    /// <summary>Reports a compiled query named without being called.</summary>
+    /// <summary>Reports a compiled chain reached other than by a terminal applied to a call of it.</summary>
     private static void Invoked(SyntaxNodeAnalysisContext context)
     {
         var node = context.Node;
 
-        // The name of the method being called is not a use of it as a value, and neither is the
-        // member access that qualifies it — both are part of the call this is looking past.
-        if (node.Parent is InvocationExpressionSyntax call && call.Expression == node)
-            return;
-
-        if (node is IdentifierNameSyntax
-            && node.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax outer } access
-            && outer.Expression == access
-            && access.Name == node)
-            return;
-
-        // A qualified name is reported once, at the member access, rather than again at its parts.
-        if (node is IdentifierNameSyntax && node.Parent is MemberAccessExpressionSyntax)
+        // The name inside a member access is reported at the member access, once.
+        if (node is IdentifierNameSyntax && node.Parent is MemberAccessExpressionSyntax parent && parent.Name == node)
             return;
 
         // A `cref` names a method in prose. It resolves to the same symbol and is not a use of
@@ -87,17 +73,65 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
             return;
 
         if (context.SemanticModel.GetSymbolInfo(node, context.CancellationToken).Symbol
-            is not IMethodSymbol method || !Marked(method))
+            is not IMethodSymbol method || !IsChain(method))
             return;
 
-        // `nameof(ByIdAsync)` names the method without reaching it, which is not a call that
-        // needed replacing.
+        // `nameof(ByCode)` names the method without reaching it.
         if (node.Ancestors().OfType<InvocationExpressionSyntax>().Any(IsNameOf))
             return;
 
-        context.ReportDiagnostic(
-            Diagnostic.Create(GraphQLDiagnostics.NotInvoked, node.GetLocation(), method.Name));
+        if (node.Parent is not InvocationExpressionSyntax call || call.Expression != node)
+        {
+            Report(context, node, method, "it is used here as a value rather than called");
+            return;
+        }
+
+        if (call.Parent is not MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax next } access
+            || access.Expression != call)
+        {
+            Report(context, call, method,
+                "its result is used here without a terminal applied to it — await one, such as "
+                + "ToArrayAsync, on the call itself");
+            return;
+        }
+
+        if (context.SemanticModel.GetSymbolInfo(next, context.CancellationToken).Symbol is not IMethodSymbol applied)
+            return;
+
+        if (QueryChainReader.Outermost(applied.ContainingType)?.ToDisplayString() != AsyncExtensions)
+        {
+            Report(context, access.Name, method,
+                $"'{applied.Name}' is applied between the call and its terminal, and the query was "
+                + "compiled without it — put it in the method's chain");
+            return;
+        }
+
+        if (next.ArgumentList.Arguments.FirstOrDefault(a => a.Expression is LambdaExpressionSyntax) is { } predicate)
+        {
+            Report(context, predicate, method,
+                "its terminal is given a predicate, which reads values the method does not take — "
+                + "put the filter in the method's chain, over its parameters");
+        }
     }
+
+    private static void Report(SyntaxNodeAnalysisContext context, SyntaxNode at, IMethodSymbol method, string reason)
+        => context.ReportDiagnostic(
+            Diagnostic.Create(GraphQLDiagnostics.NotInvoked, at.GetLocation(), method.Name, reason));
+
+    /// <summary>
+    /// Whether a method is a compiled chain: marked, with no document, returning the queryable.
+    /// </summary>
+    /// <remarks>
+    /// A method marked with a document is an ordinary method with a generated body, and reaching it
+    /// any way at all is reaching that body. One that returns anything but the queryable is
+    /// <c>FGQL015</c> at its declaration, which already says what shape it should have — a second
+    /// error at every call would say nothing more.
+    /// </remarks>
+    private static bool IsChain(IMethodSymbol method)
+        => method.ReturnType is INamedTypeSymbol { IsGenericType: true } returned
+            && returned.ConstructedFrom.ToDisplayString() == "System.Linq.IQueryable<T>"
+            && method.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == Attribute) is { } marked
+            && !(marked.ConstructorArguments.Length == 1 && marked.ConstructorArguments[0].Value is string { Length: > 0 });
 
     /// <summary>Whether this chain sits in the body of a method the compiler will write out.</summary>
     /// <remarks>

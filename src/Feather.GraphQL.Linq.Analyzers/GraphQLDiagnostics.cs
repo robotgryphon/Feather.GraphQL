@@ -57,8 +57,8 @@ internal static class GraphQLDiagnostics
     public static readonly DiagnosticDescriptor NotCompiled = new(
         "FGQL015",
         "This query was not compiled",
-        "'{0}' cannot be compiled: {1}. Change the chain so that it can be, or write the query "
-        + "yourself and send it with SendGraphQLQueryAsync.",
+        "'{0}' cannot be compiled: {1}. Change the chain so that it can be, or declare the query "
+        + "as a document with [GraphQLQuery(\"...\")].",
         CATEGORY,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
@@ -77,8 +77,7 @@ internal static class GraphQLDiagnostics
     public static readonly DiagnosticDescriptor NotModelled = new(
         "FGQL016",
         "This query's reply cannot be read",
-        "'{0}' cannot be implemented: {1}. Change the document or the return type, or read the "
-        + "reply yourself with SendGraphQLQueryAsync and ReadGraphQLAsync.",
+        "'{0}' cannot be implemented: {1}. Change the document or the return type.",
         CATEGORY,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
@@ -106,8 +105,7 @@ internal static class GraphQLDiagnostics
         "FGQL017",
         "This query cannot be compiled where it is written",
         "A query chain outside a [GraphQLQuery] method cannot be compiled, and nothing runs one. "
-        + "Move it into a method marked [GraphQLQuery], or write the query yourself and send it "
-        + "with SendGraphQLQueryAsync.",
+        + "Move it into a method marked [GraphQLQuery] that returns it.",
         CATEGORY,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
@@ -115,29 +113,49 @@ internal static class GraphQLDiagnostics
         + "declares it. A chain that is not a method's body has no calls to replace.");
 
     /// <summary>
-    /// A compiled query reached other than by calling it.
+    /// A compiled chain reached other than by a terminal applied straight to a call of it.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Interceptors replace call sites. A method group, a delegate or a reflective call is not a
-    /// call site the compiler saw, so it reaches the method's real body — the chain, composed
-    /// and translated the slow way, or once the runtime path is gone, not at all.
+    /// A chain's method returns the queryable, and what is compiled is the pair: the call, and the
+    /// terminal awaiting it. Anything else reaches the method's real body — a queryable whose
+    /// provider refuses to run — so it is worth its own rule, because nothing else would say
+    /// anything until it threw.
     /// </para>
     /// <para>
-    /// Worth its own rule because nothing else would say anything. The method compiles, the calls
-    /// that are direct are replaced, and the one that is not silently does something else.
+    /// The forms it catches: the method used as a value; its result stored, returned or passed
+    /// on; an operator applied between the call and the terminal, which the document was printed
+    /// without; and a terminal given a predicate, which reads values the method does not take.
     /// </para>
     /// </remarks>
     public static readonly DiagnosticDescriptor NotInvoked = new(
         "FGQL018",
-        "This compiled query is not being called",
-        "'{0}' is marked [GraphQLQuery] but is used here as a value rather than called. Only a "
-        + "direct call is replaced by the compiled query, so this one would reach a body that "
-        + "cannot run.",
+        "This compiled query is not run where it is called",
+        "'{0}' is a [GraphQLQuery] chain, and only an async terminal applied directly to a call of "
+        + "it is compiled: {1}",
         CATEGORY,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "A compiled query replaces the calls the compiler can see. Taking the method "
-        + "as a delegate hides the call, and what runs is the body rather than what it compiled "
-        + "to.");
+        description: "A compiled chain replaces the call to its method and the terminal awaiting "
+        + "it, together. Composing the result further, storing it, or reaching the method some "
+        + "other way leaves a queryable that nothing can run.");
+
+    /// <summary>A query whose type does not say where it is sent.</summary>
+    /// <remarks>
+    /// <para>
+    /// The compiler writes a query's request but not its transport: it hands the request to the
+    /// type's <c>[GraphQLQueryAcceptor]</c>, through an extension method a provider declares for
+    /// the acceptor's type. Each part of that has a way to be missing, and each is named here
+    /// rather than left to surface as an error in generated code.
+    /// </para>
+    /// </remarks>
+    public static readonly DiagnosticDescriptor NotSent = new(
+        "FGQL020",
+        "This query has nowhere to be sent",
+        "'{0}' cannot be sent: {1}",
+        CATEGORY,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "A [GraphQLQuery] is sent through the [GraphQLQueryAcceptor] of the partial type "
+        + "that declares it, and a provider has to connect that acceptor's type to a transport.");
 }

@@ -10,4 +10,5 @@ FGQL012 | Feather.GraphQL | Warning | A query with no Where, Take or Select asks
 FGQL015 | Feather.GraphQL | Error   | A chain marked [GraphQLQuery] that could not be compiled
 FGQL016 | Feather.GraphQL | Error | A declared query whose reply cannot be modelled
 FGQL017 | Feather.GraphQL | Error   | A query chain written outside a [GraphQLQuery] method
-FGQL018 | Feather.GraphQL | Error   | A [GraphQLQuery] method used as a value rather than called
+FGQL018 | Feather.GraphQL | Error   | A [GraphQLQuery] chain not run by a terminal applied directly to its call
+FGQL020 | Feather.GraphQL | Error   | A [GraphQLQuery] with no acceptor, or an acceptor no provider connects

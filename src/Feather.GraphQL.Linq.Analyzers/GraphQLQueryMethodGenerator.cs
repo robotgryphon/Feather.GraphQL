@@ -40,14 +40,16 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
         string ReturnType,
         string ResultType,
         string Parameters,
-        string Client,
+        string Acceptor,
         string? CancellationToken,
         string Document,
         ImmutableArray<(string Name, string Type, bool Boxed)> Variables,
         ResponseStructWriter.Model? Reply,
         bool Single,
         Location? Where,
-        string? Declined);
+        string? Declined,
+        string? Unsent,
+        Location? UnsentAt);
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -115,7 +117,6 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
             reply = described;
         }
 
-        string? client = null;
         string? cancellation = null;
         var variables = ImmutableArray.CreateBuilder<(string, string, bool)>();
         var declared = Declared(document);
@@ -123,12 +124,6 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
         foreach (var parameter in method.Parameters)
         {
             string type = parameter.Type.ToDisplayString(_qualified);
-
-            if (client is null && type == "global::System.Net.Http.HttpClient")
-            {
-                client = parameter.Name;
-                continue;
-            }
 
             if (cancellation is null && type == "global::System.Threading.CancellationToken")
             {
@@ -144,43 +139,32 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
         }
 
         // Every variable the document declares needs a value, or the server would reject it.
-        // A client the method was handed, or the one its type holds — which is where a service
-        // with an injected client keeps it, and asking for it again on every method would be
-        // asking the caller to repeat what the type already knows.
-        client ??= Injected(method);
-
-        if (client is null)
-        {
-            declined = "it has no HttpClient to post through — take one as a parameter, or hold "
-                + "one on the declaring type";
-        }
-        else if (declared.Count != variables.Count)
-        {
+        if (declared.Count != variables.Count)
             return null;
-        }
 
-        var containers = ImmutableArray.CreateBuilder<string>();
-        for (var container = method.ContainingType; container is not null; container = container.ContainingType)
-            containers.Insert(0, Container(container));
+        // Where the request goes is the type's to say, through the member it marked.
+        var acceptor = Acceptors.Find(method, context.SemanticModel.Compilation, token, out string? unsent, out var unsentAt);
 
         return new Query(
             method.ContainingNamespace.IsGlobalNamespace
                 ? ""
                 : method.ContainingNamespace.ToDisplayString(),
-            containers.ToImmutable(),
+            [.. Acceptors.Containers(method.ContainingType)],
             method.Name,
             Modifiers(method) + (method.IsStatic ? " static" : ""),
             method.ReturnType.ToDisplayString(_signature),
             result,
             string.Join(", ", method.Parameters.Select(Parameter)),
-            client ?? "",
+            acceptor?.Name ?? "",
             cancellation,
             document,
             variables.ToImmutable(),
             reply,
             shape.Single,
             declaration.Identifier.GetLocation(),
-            declined);
+            declined,
+            unsent,
+            unsentAt);
     }
 
     /// <summary>The type a <c>Task&lt;T&gt;</c> or <c>ValueTask&lt;T&gt;</c> carries.</summary>
@@ -278,75 +262,6 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
         => GraphQLTypeFacts.UnwrapNullable(type).ToDisplayString(_qualified) is not
             ("string" or "int" or "long" or "bool" or "double" or "decimal");
 
-    /// <summary>
-    /// The client the declaring type holds, when the method was not handed one.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A field or a property, its own or one it inherits — or a parameter of its primary
-    /// constructor, which is what a service class most often looks like. Accessibility is not
-    /// consulted because it does not have to be: the implementation is written into the same type,
-    /// as another part of it, so a private field is as reachable from there as it is from anything
-    /// else the type declares.
-    /// </para>
-    /// <para>
-    /// A static method can only reach a static one. The first match wins, and a type holding two
-    /// clients is a type this cannot choose between — so it takes the first and the author can
-    /// name the one they meant with a parameter.
-    /// </para>
-    /// </remarks>
-    private static string? Injected(IMethodSymbol method)
-    {
-        for (var type = method.ContainingType; type is not null; type = type.BaseType)
-        {
-            foreach (var member in type.GetMembers())
-            {
-                // A captured primary constructor parameter has a field behind it whose name is not
-                // a name at all — <client>P — and writing that out is writing something that will
-                // not compile. The parameter it stands for is named below, which is what a method
-                // of this type would have written.
-                if (!member.CanBeReferencedByName || (method.IsStatic && !member.IsStatic))
-                    continue;
-
-                var held = member switch
-                {
-                    IFieldSymbol field => field.Type,
-                    IPropertySymbol { GetMethod: not null } property => property.Type,
-                    _ => null
-                };
-
-                if (held?.ToDisplayString(_qualified) == "global::System.Net.Http.HttpClient")
-                    return member.Name;
-            }
-        }
-
-        // A primary constructor's parameter is in scope throughout the type, and naming it from a
-        // method captures it — which is what any other method of the type does with it, and what
-        // the generated part is doing too.
-        if (method.IsStatic || Primary(method.ContainingType) is not { } primary)
-            return null;
-
-        foreach (var parameter in primary.Parameters)
-        {
-            if (parameter.Type.ToDisplayString(_qualified) == "global::System.Net.Http.HttpClient")
-                return parameter.Name;
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// The type's primary constructor, when it has one.
-    /// </summary>
-    /// <remarks>
-    /// Told by where it was written rather than by a flag: a primary constructor's declaration is
-    /// the type's own, while every other constructor has a declaration of its own.
-    /// </remarks>
-    private static IMethodSymbol? Primary(INamedTypeSymbol type)
-        => type.InstanceConstructors.FirstOrDefault(
-            constructor => constructor.DeclaringSyntaxReferences.Any(
-                reference => reference.GetSyntax() is TypeDeclarationSyntax));
-
     private static string Modifiers(IMethodSymbol method)
         => method.DeclaredAccessibility switch
         {
@@ -360,39 +275,6 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
 
     private static string Parameter(IParameterSymbol parameter)
         => parameter.Type.ToDisplayString(_signature) + " " + parameter.Name;
-
-    /// <summary>A containing type's declaration, so the generated part reopens the same type.</summary>
-    private static string Container(INamedTypeSymbol type)
-    {
-        string keyword = type.TypeKind switch
-        {
-            TypeKind.Struct => type.IsRecord ? "record struct" : "struct",
-            TypeKind.Interface => "interface",
-            _ => type.IsRecord ? "record" : "class"
-        };
-
-        string name = type.Name;
-
-        if (type.TypeParameters.Length > 0)
-            name += "<" + string.Join(", ", type.TypeParameters.Select(p => p.Name)) + ">";
-
-        // Declared exactly as the author declared it, accessibility included. Leaving it off is
-        // legal — a part without one takes the accessibility of the parts that have one — but it
-        // makes the generated part read as a different declaration than the one it completes, and
-        // anything comparing the two has to know the rule to agree they match.
-        string accessibility = type.DeclaredAccessibility switch
-        {
-            Accessibility.Public => "public ",
-            Accessibility.Internal => "internal ",
-            Accessibility.Protected => "protected ",
-            Accessibility.ProtectedOrInternal => "protected internal ",
-            Accessibility.ProtectedAndInternal => "private protected ",
-            Accessibility.Private => "private ",
-            _ => ""
-        };
-
-        return accessibility + (type.IsStatic ? "static partial " : "partial ") + keyword + " " + name;
-    }
 
     /// <summary>
     /// How a type is written into the generated signature.
@@ -426,10 +308,18 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
         if (found.IsDefaultOrEmpty)
             return;
 
-        foreach (var query in found.Distinct().Where(x => x.Declined is not null))
+        foreach (var query in found.Distinct())
         {
-            context.ReportDiagnostic(Diagnostic.Create(
-                GraphQLDiagnostics.NotModelled, query.Where, query.Method, query.Declined));
+            if (query.Declined is not null)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    GraphQLDiagnostics.NotModelled, query.Where, query.Method, query.Declined));
+            }
+            else if (query.Unsent is not null)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    GraphQLDiagnostics.NotSent, query.UnsentAt ?? query.Where, query.Method, query.Unsent));
+            }
         }
 
         // Numbered once, across every query in the compilation. The methods are written grouped by
@@ -438,7 +328,7 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
         //
         // A method whose reply could not be modelled has no implementation to write, and the
         // diagnostic above says why rather than leaving the compiler to report the absence alone.
-        var numbered = found.Distinct().Where(x => x.Declined is null)
+        var numbered = found.Distinct().Where(x => x.Declined is null && x.Unsent is null)
             .Select((query, index) => (Query: query, Index: index)).ToList();
 
         var prefixes = Prefixes(numbered);
@@ -450,7 +340,10 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
             x => (x.Query.Namespace, Containers: string.Join("+", x.Query.Containers))))
         {
             var first = group.First().Query;
-            var builder = new StringBuilder("// <auto-generated/>\n#nullable enable\n\n");
+            // The namespace a provider declares the acceptor's transport in, which is the one thing
+            // the body below binds by name rather than by writing out in full.
+            var builder = new StringBuilder("// <auto-generated/>\n#nullable enable\n\n")
+                .Append("using global::").Append(Acceptors.Namespace).Append(";\n\n");
             string indent = "";
 
             if (first.Namespace.Length > 0)
@@ -573,19 +466,12 @@ public sealed class GraphQLQueryMethodGenerator : IIncrementalGenerator
 
         plan.Emit(builder, indent + "    ", "body");
 
-        builder.Append('\n')
-            .Append(indent).Append("    using var response = await global::Feather.GraphQL.Http.HttpExtensions")
-            .Append(".PostGraphQLBodyAsync(").Append(query.Client).Append(",\n")
-            .Append(indent).Append("        body.Written,\n")
-            .Append(indent).Append("        null,\n")
-            .Append(indent).Append("        ").Append(token).Append(").ConfigureAwait(false);\n\n")
-            .Append(indent).Append("    return ");
-
         // This document's own reader: the fields it names, read into the type it returns, with
         // no contract resolved on the way. There is no other way to read one — a document this
-        // cannot model is reported rather than read more slowly.
-        builder.Append("await global::Feather.GraphQL.Http.HttpExtensions")
-            .Append(".ReadGraphQLReplyAsync(response,\n")
+        // cannot model is reported rather than read more slowly. Sending it is the acceptor's.
+        builder.Append('\n')
+            .Append(indent).Append("    return await ").Append(query.Acceptor).Append('.').Append(Acceptors.Send)
+            .Append("(body.Written,\n")
             .Append(indent).Append("        global::Feather.GraphQL.Generated.").Append(prefix)
             .Append("_Parser.Parse,\n")
             .Append(indent).Append("        ").Append(token).Append(").ConfigureAwait(false);\n")

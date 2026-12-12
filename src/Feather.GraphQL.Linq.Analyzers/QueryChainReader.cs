@@ -8,7 +8,10 @@ namespace Feather.GraphQL.Linq.Analyzers;
 /// <summary>How a chain's terminal reduces the sequence, mirroring the runtime enum.</summary>
 internal enum ResultKind
 {
-    Sequence, First, FirstOrDefault, Single, SingleOrDefault, Last, LastOrDefault, Any, Count, LongCount
+    Sequence, First, FirstOrDefault, Single, SingleOrDefault, Last, LastOrDefault, Any, Count, LongCount,
+
+    /// <summary><c>ToPageAsync</c>: the rows and the connection's <c>pageInfo</c>.</summary>
+    Page
 }
 
 /// <summary>Paging, mirroring the runtime enum.</summary>
@@ -94,16 +97,12 @@ internal sealed class ChainFacts
     /// </remarks>
     public bool InlineFilter = true;
 
-    /// <summary>True when the chain chose where to post, or which dialect to lower filters in.</summary>
+    /// <summary>True when the chain chose which dialect to lower filters in.</summary>
     /// <remarks>
-    /// Neither changes a character of the document, which is why the document printer ignores
-    /// both. They matter to a caller that writes the <em>request</em> rather than the text: one
-    /// decides the URL and the other decides the operation names inside the payload, and getting
-    /// either wrong is a request that goes somewhere else or asks something else.
+    /// It changes no character of the document, which is why the document printer ignores it. It
+    /// matters to a caller that writes the <em>request</em> rather than the text, since it decides
+    /// the operation names inside the payload.
     /// </remarks>
-    public bool SetsEndpoint;
-
-    /// <inheritdoc cref="SetsEndpoint"/>
     public bool SetsFilterProvider;
 
     // Argument names, defaulted to HotChocolate's.
@@ -113,6 +112,26 @@ internal sealed class ChainFacts
     public string FirstArgument = "first";
     public string SkipArgument = "skip";
     public string LastArgument = "last";
+    public string AfterArgument = "after";
+    public string BeforeArgument = "before";
+
+    /// <summary>
+    /// The expression the <c>after:</c> cursor is read from — a parameter marked
+    /// <c>[EndCursor]</c> — or null when the method takes none.
+    /// </summary>
+    public string? AfterCursor;
+
+    /// <summary>
+    /// The expression the <c>before:</c> cursor is read from — a parameter marked
+    /// <c>[StartCursor]</c> — or null when the method takes none.
+    /// </summary>
+    public string? BeforeCursor;
+
+    /// <summary>
+    /// Whether the page size goes to <c>first</c> or <c>last</c> by which cursor the caller passes,
+    /// which is when the method takes both.
+    /// </summary>
+    public bool PagesBothWays => AfterCursor is not null && BeforeCursor is not null;
 
     /// <summary>
     /// The expression the chain's value comes out of, which is where reading it stopped.
@@ -181,6 +200,72 @@ internal static class QueryChainReader
         return ReadEntryArguments(entry, method, model, facts, token)
             ? Continue(entry, facts, model, token, refusals, hops: 0)
             : null;
+    }
+
+    /// <summary>
+    /// Reads a chain that is the whole body of a method returning it, ending in the terminal its
+    /// caller applies, or null when any part of it is not certain.
+    /// </summary>
+    /// <remarks>
+    /// The terminal is not in the chain: it is written where the method is called, and a method
+    /// may be called with several. So it is applied afterwards with <see cref="Terminated"/>, once
+    /// for each — a <c>FirstAsync</c> asks for a page of one, and the document has to say so.
+    /// <c>body</c> is the method's body, which the chain has to be all of.
+    /// </remarks>
+    public static ChainFacts? ReadSource(
+        InvocationExpressionSyntax entry,
+        IMethodSymbol method,
+        ExpressionSyntax body,
+        SemanticModel model,
+        CancellationToken token,
+        Refusals refusals)
+    {
+        if (method.TypeArguments.Length != 1)
+            return null;
+
+        var facts = new ChainFacts { ElementType = method.TypeArguments[0] };
+
+        if (!ReadEntryArguments(entry, method, model, facts, token))
+            return null;
+
+        ExpressionSyntax current = entry;
+
+        while (current.Parent is MemberAccessExpressionSyntax access
+               && access.Expression == current
+               && access.Parent is InvocationExpressionSyntax call)
+        {
+            if (model.GetSymbolInfo(call, token).Symbol is not IMethodSymbol op)
+                return null;
+
+            var outcome = Apply(op, call, facts, model, token, refusals);
+
+            if (outcome != Step.Applied)
+                return null;
+
+            current = call;
+        }
+
+        while (current.Parent is ParenthesizedExpressionSyntax parenthesized)
+            current = parenthesized;
+
+        // Something written around the chain is something the compiled query would not do.
+        if (current != body || facts.Result != ResultKind.Sequence)
+            return null;
+
+        facts.End = current;
+
+        return facts;
+    }
+
+    /// <summary>
+    /// The chain with its caller's terminal applied, which is what a document is printed for.
+    /// </summary>
+    public static ChainFacts Terminated(ChainFacts source, ResultKind terminal)
+    {
+        var facts = source.Copy();
+        facts.Result = terminal;
+
+        return facts;
     }
 
     /// <summary>
@@ -579,6 +664,7 @@ internal static class QueryChainReader
             "AnyAsync" => ResultKind.Any,
             "CountAsync" => ResultKind.Count,
             "LongCountAsync" => ResultKind.LongCount,
+            "ToPageAsync" => ResultKind.Page,
             _ => (ResultKind?)null
         };
 
@@ -635,11 +721,6 @@ internal static class QueryChainReader
                     if (value is not LambdaExpressionSyntax lambda || !ReadOptions(lambda, model, facts, token))
                         return false;
 
-                    break;
-
-                // The executor and the client are forwarded untouched.
-                case "executor":
-                case "client":
                     break;
 
                 default:
@@ -714,15 +795,10 @@ internal static class QueryChainReader
                     facts.Paging = (Paging)paging;
                     break;
 
-                // Neither changes a single character of the document: one picks the dialect the
-                // filter's *value* is written in, the other picks the URL it is posted to. Both
-                // are recorded all the same, for the callers that write more than the document.
+                // It changes no character of the document — it picks the dialect the filter's
+                // *value* is written in — and is recorded for the callers that write the payload.
                 case "FilterProvider":
                     facts.SetsFilterProvider = true;
-                    break;
-
-                case "EndpointPath":
-                    facts.SetsEndpoint = true;
                     break;
 
                 default:

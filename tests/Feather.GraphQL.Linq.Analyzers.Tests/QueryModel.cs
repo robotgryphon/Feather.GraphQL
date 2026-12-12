@@ -39,3 +39,28 @@ public class Continent
     public string Name { get; set; } = "";
     public Country[] Countries { get; set; } = [];
 }
+
+/// <summary>A type holding a set of scalars, for the set predicates.</summary>
+public class Article
+{
+    public string Title { get; set; } = "";
+    public System.Collections.Frozen.FrozenSet<string> Tags { get; set; } = System.Collections.Frozen.FrozenSet<string>.Empty;
+}
+
+/// <summary>
+/// A type with members a reply cannot fill: a computed property and a get-only collection. Neither
+/// is a field, so neither is asked for or read.
+/// </summary>
+public class Shelf
+{
+    public string Title { get; set; } = "";
+    public string Shouted => Title.ToUpperInvariant();
+    public List<string> Notes { get; } = [];
+}
+
+/// <summary>A type with an object member that may be null, as an optional relationship is.</summary>
+public class Province
+{
+    public string Name { get; set; } = "";
+    public Continent? Parent { get; set; }
+}

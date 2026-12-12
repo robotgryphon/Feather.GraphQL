@@ -10,8 +10,14 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
   </ItemGroup>
   <ItemGroup>
+    <Using Remove="System.Net.Http" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Referenced as a library, not as an analyzer: these tests run it by hand over snippets. -->
     <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Analyzers\Feather.GraphQL.Linq.Analyzers.csproj" />
-    <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Providers.HttpClient\Feather.GraphQL.Linq.Providers.HttpClient.csproj" />
+    <!-- The LINQ surface the snippets are written against, and nothing that sends one: queries
+         here are sent through StringAcceptor, which is this project's own. HTTP is the provider's
+         business and is tested beside it. -->
+    <ProjectReference Include="..\..\src\Feather.GraphQL.Linq\Feather.GraphQL.Linq.csproj" />
   </ItemGroup>
 </Project>

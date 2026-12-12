@@ -1,9 +1,10 @@
 # One compiled LINQ path
 
-**Status:** plan, not yet started
-**Decisions taken:** a chain must be the body of a `[GraphQLQuery]` method (inline chains at call
-sites may be added later, without changing what is legal now); `GraphQLQueryable<T>` keeps
-implementing `IQueryable<T>`.
+**Status:** done, through Phase 8
+**Decisions taken:** a chain must be the body of a `[GraphQLQuery]` method, which returns it; the
+caller applies the terminal to the call. `GraphQLQueryable<T>` keeps implementing `IQueryable<T>`.
+Where a query is sent is the declaring type's `[GraphQLQueryAcceptor]`, and nothing in the LINQ
+half knows what that is.
 
 ---
 
@@ -279,6 +280,48 @@ that also means nothing independently checks the analyzer's view of a type any m
     for a guess rather than for a fact, which is worth remembering if a schema ever becomes
     readable at build time.
 
+### Phase 8 — the transport leaves the LINQ half — **done**
+
+19. **A chain no longer starts from a client.** It started at `client.CreateQueryable<T>(…)`, and
+    the generator matched that receiver against `System.Net.Http.HttpClient`, found the client
+    from the call site — a parameter, a field, a primary constructor's capture, through an
+    `UnsafeAccessor` when it was private — and emitted calls straight into `Feather.GraphQL.Http`.
+    So the LINQ package referenced the HTTP one, and the analyzer's tests could not compile a
+    query without a client. The chain now starts at `GraphQLQueryable.For<T>(…)`, which names a
+    root field and nothing else.
+
+20. **The method returns the chain; the caller applies the terminal.** `[GraphQLQuery]` goes on a
+    method returning `IQueryable<T>`, whose parameters are still the only values the chain reads.
+    `ByCode(code).FirstAsync(token)` is compiled as a pair: the call is replaced by one that keeps
+    its arguments and runs nothing, and the terminal by one that writes the request from them. The
+    chain is read once per terminal a caller could apply, since `FirstAsync` and `CountAsync` print
+    different documents, and a terminal the chain cannot serve — `ToPageAsync` without cursor
+    paging — is `FGQL015` where it was asked for. Anything between the call and its terminal, or a
+    terminal given a predicate, is `FGQL018`: the document was printed without it. A body that
+    awaited its own chain and went on is gone with the shape that allowed it; code after the await
+    is the caller's, and runs as written.
+
+21. **Where it is sent is said by the type, and done by a provider.** The declaring type marks one
+    member `[GraphQLQueryAcceptor]`. The generator adds `__SendGraphQL` to the type — it has to be
+    partial — and that method calls `acceptor.SendGraphQLAsync(body, parse, token)`: an extension
+    method in the `Feather.GraphQL` namespace that whichever provider covers the acceptor's type
+    declares. The generator never inspects the type; it looks the method up only to say, at the
+    acceptor, when nothing declares one (`FGQL020`). The seam is the one `GraphQLReplyParser<T>`
+    already was — bytes in, a generated reader, the envelope's two answers out — so the HTTP
+    provider is a dozen lines that post and read.
+
+    A primary constructor's parameter cannot be an acceptor, because another part of the type
+    cannot see it. That is what the `UnsafeAccessor` reach used to work around; marking a field is
+    the honest version, and costs one line.
+
+22. **The document form uses the same acceptor.** `[GraphQLQuery("…")]` lost its `HttpClient`
+    parameter; every parameter but a token is a variable, and the body calls the acceptor directly,
+    since it is already inside the type.
+
+    `Feather.GraphQL.Linq` dropped its reference to `Feather.GraphQL.Http`, and the analyzer and its
+    tests reference nothing from HTTP — the tests send through a `StringAcceptor` of their own. The
+    HTTP provider's tests are the one place the two halves are compiled together.
+
 ---
 
 ## 5. What this costs
@@ -289,8 +332,8 @@ intent, but it should ship with the subset written down — not discovered a dia
 
 **No escape hatch inside LINQ, and none beside it.** An exotic predicate used to cost performance
 quietly; it now costs a rewrite — the query leaves the chain and is written out, here or in
-whatever else generates GraphQL. The diagnostics say so and name `SendGraphQLQueryAsync`, which is
-the whole of what this library offers for a document it did not compile.
+whatever else generates GraphQL. The diagnostics say so, and a document can be a
+`[GraphQLQuery("…")]` of its own or be sent by hand with `SendGraphQLQueryAsync`.
 
 **`IQueryable<T>` keeps operators the compiler cannot translate.** `GroupBy`, `Join`, `SelectMany`
 and friends remain visible on the type and will now be errors rather than fallbacks. A bespoke chain
@@ -316,9 +359,8 @@ treat any `ClientComparison` timing move under ~8% as noise.
 ## 7. Open questions
 
 1. ~~**Does streaming survive?**~~ Resolved: no. See §3.1.
-2. **Does `Feather.GraphQL.Linq.Providers.HttpClient` still exist?** After Phase 4 its executor is
-   gone; what remains is `CreateQueryable` and the options type, which could fold into
-   `Feather.GraphQL.Linq`.
+2. ~~**Does `Feather.GraphQL.Linq.Providers.HttpClient` still exist?**~~ Resolved by Phase 8: yes,
+   and it is now the only place LINQ and HTTP meet — `SendGraphQLAsync` for `HttpClient`.
 3. **Does `Feather.GraphQL.Linq` still reference `Serialization` at run time?** Once nothing
    executes, the generated code is what uses `PooledBody` — the package reference may be
    build-only.

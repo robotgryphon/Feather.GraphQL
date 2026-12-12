@@ -222,14 +222,25 @@ internal static class GraphQLTypeFacts
         => Converter(property).Converter is not null || IsLeaf(property.Type);
 
     /// <summary>The properties the translator would map, in the order it maps them.</summary>
+    /// <remarks>
+    /// A property nothing can set — computed (<c>=&gt; …</c>) or get-only — is not one a reply can
+    /// fill, so it is not a field: asking the server for it would name a field it does not have, and
+    /// a reader assigning it would not compile. System.Text.Json skips the same properties when it
+    /// reads. An anonymous type is the exception, since all its properties are get-only and it is
+    /// only ever built by its constructor.
+    /// </remarks>
     public static IEnumerable<IPropertySymbol> Fields(ITypeSymbol type)
     {
         foreach (var property in Properties(type))
         {
-            if (!IsIgnored(property))
+            if (!IsIgnored(property) && Settable(property))
                 yield return property;
         }
     }
+
+    /// <summary>Whether a reply can fill the property: it has a setter or an init accessor.</summary>
+    private static bool Settable(IPropertySymbol property)
+        => property.SetMethod is not null || property.ContainingType.IsAnonymousType;
 
     /// <summary>True when <c>[JsonIgnore]</c> takes the property out of the schema.</summary>
     public static bool IsIgnored(IPropertySymbol property)

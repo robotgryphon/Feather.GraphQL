@@ -25,7 +25,11 @@ internal sealed class BodyPlan
     private readonly List<Step> _steps = [];
 
     /// <summary>One run of the body: JSON that was known, or a value that was not.</summary>
-    internal readonly record struct Step(bool IsValue, string Text);
+    internal readonly record struct Step(bool IsValue, string Text, string? Prefix = null, string? Suffix = null)
+    {
+        /// <summary>Whether this writes a sequence, one wrapped element at a time.</summary>
+        public bool IsEach => Prefix is not null;
+    }
 
     /// <summary>Appends JSON that is already JSON.</summary>
     public void Const(string json) => _constant.Append(json);
@@ -65,6 +69,16 @@ internal sealed class BodyPlan
     /// Takes the count rather than tracking its own, because the callers that need it are
     /// recursive and each level separates its own members.
     /// </remarks>
+    /// <summary>
+    /// A sequence written as a JSON array, each element between <paramref name="prefix" /> and
+    /// <paramref name="suffix" />. A null sequence is written as an empty array.
+    /// </summary>
+    public void Each(string expression, string prefix, string suffix)
+    {
+        Flush();
+        _steps.Add(new Step(true, expression, prefix, suffix));
+    }
+
     public void Separated(int written)
     {
         if (written > 0)
@@ -106,15 +120,48 @@ internal sealed class BodyPlan
     /// <summary>Writes the plan as the statements that build the body.</summary>
     public void Emit(StringBuilder builder, string indent, string body)
     {
-        foreach (var (isValue, text) in Steps)
+        int loops = 0;
+
+        foreach (var step in Steps)
         {
+            if (step.IsEach)
+            {
+                EmitEach(builder, indent, body, step, loops++);
+                continue;
+            }
+
             builder.Append(indent).Append(body);
 
-            if (isValue)
-                builder.Append(".Write(").Append(text).Append(");\n");
+            if (step.IsValue)
+                builder.Append(".Write(").Append(step.Text).Append(");\n");
             else
-                builder.Append(".WriteRaw(").Append(Utf8(text)).Append(");\n");
+                builder.Append(".WriteRaw(").Append(Utf8(step.Text)).Append(");\n");
         }
+    }
+
+    /// <summary>
+    /// The loop a sequence is written by. Its locals carry a prefix and a number so that they
+    /// can sit beside the author's own names, and beside another loop in the same body.
+    /// </summary>
+    private static void EmitEach(StringBuilder builder, string indent, string body, Step step, int n)
+    {
+        string inner = indent + "    ";
+        string items = "__items" + n, first = "__first" + n, item = "__item" + n;
+
+        builder.Append(indent).Append(body).Append(".WriteRaw(\"[\"u8);\n")
+            .Append(indent).Append("if (").Append(step.Text).Append(" is { } ").Append(items).Append(")\n")
+            .Append(indent).Append("{\n")
+            .Append(inner).Append("bool ").Append(first).Append(" = true;\n")
+            .Append(inner).Append("foreach (var ").Append(item).Append(" in ").Append(items).Append(")\n")
+            .Append(inner).Append("{\n")
+            .Append(inner).Append("    if (!").Append(first).Append(") ").Append(body).Append(".WriteRaw(\",\"u8);\n")
+            .Append(inner).Append("    ").Append(first).Append(" = false;\n")
+            .Append(inner).Append("    ").Append(body).Append(".WriteRaw(").Append(Utf8(step.Prefix!)).Append(");\n")
+            .Append(inner).Append("    ").Append(body).Append(".Write(").Append(item).Append(");\n")
+            .Append(inner).Append("    ").Append(body).Append(".WriteRaw(").Append(Utf8(step.Suffix!)).Append(");\n")
+            .Append(inner).Append("}\n")
+            .Append(indent).Append("}\n")
+            .Append(indent).Append(body).Append(".WriteRaw(\"]\"u8);\n");
     }
 
     private void Flush()

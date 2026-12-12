@@ -165,6 +165,11 @@ the fallback for element types the generator cannot see.
 
 The only assembly referencing both `Linq` and `Http`.
 
+> **Superseded by Phase 8 of `one-compiled-linq-path.md`.** `CreateQueryable` and
+> `GraphQLHttpQueryOptions` were removed: a chain now starts at `GraphQLQueryable.For`, and the
+> assembly's whole public surface is `GraphQLHttpClientAcceptor.SendGraphQLAsync` — what lets an
+> `HttpClient` be a `[GraphQLQueryAcceptor]`. The table below is the audit as it was.
+
 | File | Type | What it is for | Verdict |
 | --- | --- | --- | --- |
 | `HttpClientGraphQLQueryableExtensions.cs` | `HttpClientGraphQLQueryableExtensions` | `CreateQueryable<T>(rootField, …)` — the whole public surface of the transport. | **Keep** |
