@@ -36,6 +36,11 @@ internal static class Phases
             using Feather.GraphQL.Linq.Filtering;
             using Feather.GraphQL.Linq.Query;
             using Feather.GraphQL.Linq.Compiler.Tests.Base;
+            using Feather.GraphQL.Tests.Models.Countries;
+            using Feather.GraphQL.Tests.Models.Bookstore;
+            using Feather.GraphQL.Tests.Models.People;
+            using Feather.GraphQL.Tests.Models.EdgeCases;
+            using Feather.GraphQL.Tests.Models.Client;
 
             public static partial class Snippet
             {

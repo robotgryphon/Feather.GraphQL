@@ -13,6 +13,11 @@
     <Using Remove="System.Net.Http" />
     <!-- What the tests are written with: the harnesses, the acceptor and the models. -->
     <Using Include="Feather.GraphQL.Linq.Compiler.Tests.Base" />
+    <Using Include="Feather.GraphQL.Tests.Models.Countries" />
+    <Using Include="Feather.GraphQL.Tests.Models.Bookstore" />
+    <Using Include="Feather.GraphQL.Tests.Models.People" />
+    <Using Include="Feather.GraphQL.Tests.Models.EdgeCases" />
+    <Using Include="Feather.GraphQL.Tests.Models.Client" />
     <Using Include="Feather.GraphQL.Linq.Compiler" />
     <Using Include="Feather.GraphQL.Linq.Analyzers" />
     <Using Include="Feather.GraphQL.Linq.Compiler.Tree" />
@@ -27,5 +32,7 @@
          here are sent through StringAcceptor, which is this project's own. HTTP is the provider's
          business and is tested beside it. -->
     <ProjectReference Include="..\..\src\Feather.GraphQL.Linq\Feather.GraphQL.Linq.csproj" />
+    <!-- The models the queries are written over, shared by every test project. -->
+    <ProjectReference Include="..\Feather.GraphQL.Tests.Models\Feather.GraphQL.Tests.Models.csproj" />
   </ItemGroup>
 </Project>

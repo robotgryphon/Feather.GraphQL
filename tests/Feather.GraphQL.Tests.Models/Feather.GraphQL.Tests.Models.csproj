@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The models every test project queries, compiled once. A library, not a test project: the
+    tests folder's props make only the *.Tests projects runnable test executables.
+
+    Nothing here references Feather.GraphQL. A model is a plain type, as a consumer's is, and the
+    compiler reads it from metadata in every project that queries it — which is the case a
+    consumer's models in another assembly are too.
+  -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Feather.GraphQL.Tests.Models</RootNamespace>
+  </PropertyGroup>
+</Project>

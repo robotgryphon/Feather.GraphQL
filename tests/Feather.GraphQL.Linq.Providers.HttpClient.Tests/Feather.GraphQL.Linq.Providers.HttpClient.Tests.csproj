@@ -16,5 +16,14 @@
     <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Compiler\Feather.GraphQL.Linq.Compiler.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false"
                       UndefineProperties="PublishAot;RuntimeIdentifier;SelfContained" />
+    <!-- The models the queries are written over, shared by every test project. -->
+    <ProjectReference Include="..\Feather.GraphQL.Tests.Models\Feather.GraphQL.Tests.Models.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Feather.GraphQL.Tests.Models.Countries" />
+    <Using Include="Feather.GraphQL.Tests.Models.Bookstore" />
+    <Using Include="Feather.GraphQL.Tests.Models.People" />
+    <Using Include="Feather.GraphQL.Tests.Models.EdgeCases" />
+    <Using Include="Feather.GraphQL.Tests.Models.Client" />
   </ItemGroup>
 </Project>

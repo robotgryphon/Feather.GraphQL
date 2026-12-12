@@ -1,4 +1,4 @@
-namespace Feather.GraphQL.Linq.Compiler.Tests.Base;
+namespace Feather.GraphQL.Tests.Models.Countries;
 
 /// <summary>
 /// A type carrying the shapes a reply model has to handle beyond flat strings.
@@ -49,55 +49,4 @@ public class Region
     /// <summary>An enum by name, which takes a factory to read.</summary>
     [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
     public Climate Climate { get; set; }
-}
-
-/// <summary>
-/// A collection of the caller's own, built the way most of them are: by handing it the values.
-/// </summary>
-public sealed class Ledger(System.Collections.Generic.IEnumerable<string> entries)
-    : System.Collections.Generic.IEnumerable<string>
-{
-    private readonly System.Collections.Generic.List<string> _entries = [.. entries];
-
-    public System.Collections.Generic.IEnumerator<string> GetEnumerator() => _entries.GetEnumerator();
-
-    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-}
-
-/// <summary>Whatever this means on the wire, the model is the one that says so.</summary>
-[System.Text.Json.Serialization.JsonConverter(typeof(MoneyConverter))]
-public readonly record struct Money(decimal Amount);
-
-public enum Climate { Temperate, Tropical, Arid }
-
-/// <summary>A converter of the model's own, which a generated reader has to read through.</summary>
-public sealed class EpochConverter : System.Text.Json.Serialization.JsonConverter<DateTime>
-{
-    public override DateTime Read(
-        ref System.Text.Json.Utf8JsonReader reader,
-        Type typeToConvert,
-        System.Text.Json.JsonSerializerOptions options)
-        => DateTime.UnixEpoch.AddSeconds(reader.GetInt64());
-
-    public override void Write(
-        System.Text.Json.Utf8JsonWriter writer,
-        DateTime value,
-        System.Text.Json.JsonSerializerOptions options)
-        => writer.WriteNumberValue((long)(value - DateTime.UnixEpoch).TotalSeconds);
-}
-
-/// <inheritdoc cref="EpochConverter"/>
-public sealed class MoneyConverter : System.Text.Json.Serialization.JsonConverter<Money>
-{
-    public override Money Read(
-        ref System.Text.Json.Utf8JsonReader reader,
-        Type typeToConvert,
-        System.Text.Json.JsonSerializerOptions options)
-        => new(reader.GetDecimal());
-
-    public override void Write(
-        System.Text.Json.Utf8JsonWriter writer,
-        Money value,
-        System.Text.Json.JsonSerializerOptions options)
-        => writer.WriteNumberValue(value.Amount);
 }

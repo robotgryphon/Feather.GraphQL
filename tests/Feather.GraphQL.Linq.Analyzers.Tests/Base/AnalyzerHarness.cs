@@ -46,96 +46,96 @@ internal static class AnalyzerHarness
     }
 
     /// <summary>
-    /// The model the snippets project over: a type whose continent leads back to it, one that
-    /// nests without cycling, and one that is scalars all the way down.
+    /// The bookstore the snippets project over: a book whose author leads back to it, a member
+    /// that nests without cycling, and one that is scalars all the way down.
     /// </summary>
     private const string Preamble = """
         using System.Collections.Generic;
         using System.Linq;
         using Feather.GraphQL.Linq.Query;
 
-        public class Country
+        public class Book
         {
-            public string Name { get; set; } = "";
-            public Continent Continent { get; set; } = new();
+            public string Title { get; set; } = "";
+            public Author Author { get; set; } = new();
             public Dimensions? Size { get; set; }
-            public Parts? Parts { get; set; }
-            public Parts? More { get; set; }
+            public Contents? Contents { get; set; }
+            public Contents? Appendix { get; set; }
             public string[] Tags { get; set; } = [];
 
             /// <summary>The shape FGQL014 is for, with a converter saying it is one value.</summary>
-            public Bundle Bundle { get; set; } = new();
+            public Excerpt Excerpt { get; set; } = new();
 
             /// <summary>The shape FGQL014 is for, with the converter on the member instead.</summary>
-            [System.Text.Json.Serialization.JsonConverter(typeof(PartsConverter))]
-            public Parts? Boxed { get; set; }
+            [System.Text.Json.Serialization.JsonConverter(typeof(ContentsConverter))]
+            public Contents? Preview { get; set; }
         }
 
-        [System.Text.Json.Serialization.JsonConverter(typeof(BundleConverter))]
-        public class Bundle
+        [System.Text.Json.Serialization.JsonConverter(typeof(ExcerptConverter))]
+        public class Excerpt
         {
-            public Part[] Primary { get; set; } = [];
+            public Chapter[] Chapters { get; set; } = [];
         }
 
-        public sealed class BundleConverter : System.Text.Json.Serialization.JsonConverter<Bundle>
+        public sealed class ExcerptConverter : System.Text.Json.Serialization.JsonConverter<Excerpt>
         {
-            public override Bundle Read(
+            public override Excerpt Read(
                 ref System.Text.Json.Utf8JsonReader reader,
                 System.Type typeToConvert,
                 System.Text.Json.JsonSerializerOptions options) => new();
 
             public override void Write(
                 System.Text.Json.Utf8JsonWriter writer,
-                Bundle value,
+                Excerpt value,
                 System.Text.Json.JsonSerializerOptions options) => writer.WriteNullValue();
         }
 
-        public sealed class PartsConverter : System.Text.Json.Serialization.JsonConverter<Parts>
+        public sealed class ContentsConverter : System.Text.Json.Serialization.JsonConverter<Contents>
         {
-            public override Parts Read(
+            public override Contents Read(
                 ref System.Text.Json.Utf8JsonReader reader,
                 System.Type typeToConvert,
                 System.Text.Json.JsonSerializerOptions options) => new();
 
             public override void Write(
                 System.Text.Json.Utf8JsonWriter writer,
-                Parts value,
+                Contents value,
                 System.Text.Json.JsonSerializerOptions options) => writer.WriteNullValue();
         }
 
-        public class Continent
+        public class Author
         {
-            public string Code { get; set; } = "";
             public string Name { get; set; } = "";
-            public IReadOnlyCollection<Country> Countries { get; set; } = [];
+            public string Country { get; set; } = "";
+            public IReadOnlyCollection<Book> Books { get; set; } = [];
         }
 
         public class Dimensions
         {
-            public string Minimum { get; set; } = "";
-            public string Maximum { get; set; } = "";
+            public string Width { get; set; } = "";
+            public string Height { get; set; } = "";
         }
 
-        public class Parts
+        public class Contents
         {
-            public Part[] Primary { get; set; } = [];
+            public Chapter[] Chapters { get; set; } = [];
         }
 
-        public class Part
+        public class Chapter
         {
-            public string Name { get; set; } = "";
+            public string Title { get; set; } = "";
         }
 
         public class NotQueryable
         {
-            public Parts? Parts { get; set; }
+            public Contents? Contents { get; set; }
         }
 
         public static class Snippet
         {
             // A snippet writes its own chain, so the analyzer can see where it starts — which is
             // now the only thing marking a queryable as this library's.
-            public static object? Run(IQueryable<Country> loose, IQueryable<NotQueryable> others)
+            public static object? Run(IQueryable<Book> loose, IQueryable<NotQueryable> others)
             {
         """;
 

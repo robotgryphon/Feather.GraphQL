@@ -34,7 +34,7 @@ public class TokenizeTests
               order published desc
               take $size
               select title author { name } price
-              shape b => new global::Feather.GraphQL.Linq.Compiler.Tests.Base.BookCard(b.Title, b.Author.Name, b.Price)
+              shape b => new global::Feather.GraphQL.Tests.Models.Bookstore.BookCard(b.Title, b.Author.Name, b.Price)
             """.Replace("\r\n", "\n")));
     }
 

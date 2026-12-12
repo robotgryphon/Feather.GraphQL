@@ -85,8 +85,8 @@ public partial class ShapeQueries(HttpClient client)
     // ---- read-only members -----------------------------------------------------------------
 
     [GraphQLQuery]
-    internal IQueryable<Listing> Listings()
-        => GraphQLQueryable.For<Listing>("listings").Take(5);
+    internal IQueryable<Shelf> Listings()
+        => GraphQLQueryable.For<Shelf>("listings").Take(5);
 
     // ---- in --------------------------------------------------------------------------------
 
@@ -961,42 +961,6 @@ public class CompiledQueryShapeTests
     }
 }
 
-/// <summary>What a projection narrows a person to.</summary>
-public class NameOnly
-{
-    public required string Name { get; init; }
-}
-
-/// <summary>
-/// A projection target whose members are named nothing like the fields they come from.
-/// </summary>
-/// <remarks>
-/// Read into by name this would be two nulls. It is the shape the compiled path has to get right
-/// rather than decline, because it is what projecting is for.
-/// </remarks>
-public class Renamed
-{
-    public string Title { get; set; } = "";
-
-    public int Years { get; set; }
-}
-
-/// <summary>A target with no settable members at all, built by its constructor.</summary>
-public sealed record Pair(string Name, int Age);
-
-/// <summary>An element with a nested object, so a projection has something to reach through.</summary>
-/// <remarks>
-/// And a nested sequence, so one has something to reach <em>into</em>: a Select inside the
-/// projection names a field two levels down, which is a field the compiler has to trace rather
-/// than a chain it has to understand.
-/// </remarks>
-public class Team
-{
-    public required Person Lead { get; init; }
-
-    public Person[] Members { get; init; } = [];
-}
-
 /// <summary>
 /// The caller's own code, which a projection may end in.
 /// </summary>
@@ -1013,16 +977,4 @@ internal static class Rosters
     /// <summary>Reads a field the projection never names, which is why all of them are asked for.</summary>
     public static string Headcount(this IEnumerable<Person> members)
         => string.Join(", ", members.Select(member => $"{member.Name} {member.Age}"));
-}
-
-/// <summary>
-/// A model of the server's filter input, whose shape is not the element's.
-/// </summary>
-/// <remarks>
-/// <c>Person.Home</c> is an object with a city; the filter input takes the city directly. That
-/// mismatch is what the filter-shape overloads exist for.
-/// </remarks>
-public class PersonFilter
-{
-    public string? City { get; set; }
 }

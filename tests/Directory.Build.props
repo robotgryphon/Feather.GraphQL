@@ -22,15 +22,23 @@
     <TargetFrameworks></TargetFrameworks>
     <TargetFramework>net10.0</TargetFramework>
 
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!--
+    Everything below is for a project of tests, named *.Tests. Anything else here — the shared
+    models — is a library the tests reference, and must not become an executable or pull in a
+    runner.
+  -->
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
     <OutputType>Exe</OutputType>
     <EnableNUnitRunner>true</EnableNUnitRunner>
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
 
-    <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
     <!--
       The runner itself lives in the adapter package, not in NUnit: it is what defines
       EnableNUnitRunner, generates the entry point, and brings Microsoft.Testing.Platform with it.
@@ -54,7 +62,7 @@
     </PackageReference>
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
     <Using Include="NUnit.Framework" />
   </ItemGroup>
 

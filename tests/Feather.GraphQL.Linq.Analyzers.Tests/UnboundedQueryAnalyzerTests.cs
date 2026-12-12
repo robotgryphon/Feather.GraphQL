@@ -10,31 +10,31 @@ public class UnboundedQueryAnalyzerTests
     [Test]
     public void A_bare_terminal_is_FGQL012()
         => Assert.That(
-            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").ToArray();"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Book>(\"books\").ToArray();"),
             Is.EqualTo(new[] { "FGQL012" }));
 
     [Test]
     public void A_bare_async_terminal_is_FGQL012()
         => Assert.That(
-            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").ToListAsync();"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Book>(\"books\").ToListAsync();"),
             Is.EqualTo(new[] { "FGQL012" }));
 
     [Test]
     public void A_filter_clears_it()
         => Assert.That(
-            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Where(c => c.Name == \"x\").ToArray();"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Book>(\"books\").Where(b => b.Title == \"x\").ToArray();"),
             Is.Empty);
 
     [Test]
     public void A_page_clears_it()
         => Assert.That(
-            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Take(10).ToArray();"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Book>(\"books\").Take(10).ToArray();"),
             Is.Empty);
 
     [Test]
     public void A_projection_clears_it()
         => Assert.That(
-            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Select(c => new { c.Name }).ToArray();"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Book>(\"books\").Select(b => new { b.Title }).ToArray();"),
             Is.Empty);
 
     /// <summary>
@@ -44,14 +44,14 @@ public class UnboundedQueryAnalyzerTests
     [Test]
     public void A_result_operator_clears_it()
         => Assert.That(
-            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").First();"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Book>(\"books\").First();"),
             Is.Empty);
 
     /// <summary>A count asks for a number, so "this fetches every record" does not apply.</summary>
     [Test]
     public void A_count_clears_it()
         => Assert.That(
-            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\").Count();"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Book>(\"books\").Count();"),
             Is.Empty);
 
     /// <summary>
@@ -69,6 +69,6 @@ public class UnboundedQueryAnalyzerTests
     [Test]
     public void An_unterminated_chain_is_not_reported()
         => Assert.That(
-            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Country>(\"countries\");"),
+            AnalyzerHarness.Diagnose("GraphQLQueryable.For<Book>(\"books\");"),
             Is.Empty);
 }
