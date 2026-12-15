@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Feather.GraphQL.Linq.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Remove="System.Net.Http" />
+    <!-- What the tests are written with: the harnesses, the acceptor and the models. -->
+    <Using Include="Feather.GraphQL.Linq.Tests.Base" />
+    <Using Include="Feather.GraphQL.Tests.Models.Bookstore" />
+    <Using Include="Feather.GraphQL.Linq.Compiler" />
+    <Using Include="Feather.GraphQL.Linq.Analyzers" />
+    <Using Include="Feather.GraphQL.Linq.Compiler.Tree" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Referenced as libraries, not as analyzers: these tests run the passes, the generator and
+         the analyzers by hand over snippets. -->
+    <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Compiler\Feather.GraphQL.Linq.Compiler.csproj" />
+    <ProjectReference Include="..\..\src\Feather.GraphQL.Linq.Analyzers\Feather.GraphQL.Linq.Analyzers.csproj" />
+    <!-- The LINQ surface the snippets are written against, and nothing that sends one: queries
+         here are sent through StringAcceptor, which is this project's own. HTTP is the provider's
+         business and is tested beside it. -->
+    <ProjectReference Include="..\..\src\Feather.GraphQL.Linq\Feather.GraphQL.Linq.csproj" />
+    <!-- The models the queries are written over, shared by every test project. -->
+    <ProjectReference Include="..\Feather.GraphQL.Tests.Models\Feather.GraphQL.Tests.Models.csproj" />
+  </ItemGroup>
+</Project>

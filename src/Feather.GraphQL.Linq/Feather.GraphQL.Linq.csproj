@@ -22,8 +22,6 @@
     <InternalsVisibleTo Include="Feather.GraphQL.Benchmarks" />
     <!-- The tests reach the internal chain parser and query provider directly. -->
     <InternalsVisibleTo Include="Feather.GraphQL.Linq.Tests" />
-    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Analyzers.Tests" />
-    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Compiler.Tests" />
     <InternalsVisibleTo Include="Feather.GraphQL.Linq.Providers.HttpClient.Tests" />
   </ItemGroup>
   <ItemGroup>

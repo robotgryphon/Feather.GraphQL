@@ -43,7 +43,6 @@
     <Project Path="tests/Feather.GraphQL.Http.Tests/Feather.GraphQL.Http.Tests.csproj" />
     <Project Path="tests/Feather.GraphQL.Linq.Providers.HttpClient.Tests/Feather.GraphQL.Linq.Providers.HttpClient.Tests.csproj" />
     <Project Path="tests/Feather.GraphQL.Tests.Models/Feather.GraphQL.Tests.Models.csproj" />
-    <Project Path="tests/Feather.GraphQL.Linq.Analyzers.Tests/Feather.GraphQL.Linq.Analyzers.Tests.csproj" />
-    <Project Path="tests/Feather.GraphQL.Linq.Compiler.Tests/Feather.GraphQL.Linq.Compiler.Tests.csproj" />
+    <Project Path="tests/Feather.GraphQL.Linq.Tests/Feather.GraphQL.Linq.Tests.csproj" />
   </Folder>
 </Solution>

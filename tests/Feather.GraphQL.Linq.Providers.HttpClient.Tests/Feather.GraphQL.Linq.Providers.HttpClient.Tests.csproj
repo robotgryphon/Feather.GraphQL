@@ -20,10 +20,6 @@
     <ProjectReference Include="..\Feather.GraphQL.Tests.Models\Feather.GraphQL.Tests.Models.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Using Include="Feather.GraphQL.Tests.Models.Countries" />
     <Using Include="Feather.GraphQL.Tests.Models.Bookstore" />
-    <Using Include="Feather.GraphQL.Tests.Models.People" />
-    <Using Include="Feather.GraphQL.Tests.Models.EdgeCases" />
-    <Using Include="Feather.GraphQL.Tests.Models.Client" />
   </ItemGroup>
 </Project>

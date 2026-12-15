@@ -19,7 +19,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Analyzers.Tests" />
+    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Tests" />
   </ItemGroup>
   <ItemGroup>
     <!-- The generators write requests without knowing how they are sent: a query is handed to its

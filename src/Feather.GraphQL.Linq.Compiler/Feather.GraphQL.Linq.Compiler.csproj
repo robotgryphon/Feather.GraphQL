@@ -20,9 +20,8 @@
   <ItemGroup>
     <!-- The analyzers are built on this one: the chain reader, the reply readers and the rule
          table live here, and the analyzers read chains and report rules with them. -->
+    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Tests" />
     <InternalsVisibleTo Include="Feather.GraphQL.Linq.Analyzers" />
-    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Compiler.Tests" />
-    <InternalsVisibleTo Include="Feather.GraphQL.Linq.Analyzers.Tests" />
   </ItemGroup>
   <ItemGroup>
     <!-- The compiler writes requests without knowing how they are sent: a query is handed to its
