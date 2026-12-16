@@ -66,6 +66,17 @@ public class TokenizeTests
         Assert.That(split.Tree, Is.EqualTo(joined.Tree));
     }
 
+    /// <summary>A quantifier's condition is a conjunction of its own, its paths the element's.</summary>
+    [Test]
+    public void A_quantifier_reads_as_a_condition_on_one_element()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+            .Where(b => b.Reviews.Any(r => r.Rating >= 4 && r.Reviewer != "anonymous") && b.Tags.All(t => t != "draft")));
+
+        Assert.That(query.Tree, Does.Contain(
+            "where reviews some (rating gte 4 and reviewer neq \"anonymous\") and tags all (it neq \"draft\")"));
+    }
+
     /// <summary>A named constant and its value are one tree.</summary>
     [Test]
     public void A_constant_and_its_value_are_one_tree()

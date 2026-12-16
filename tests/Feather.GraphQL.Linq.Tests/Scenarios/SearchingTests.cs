@@ -259,6 +259,216 @@ public class SearchingTests
         });
     }
 
+    /// <summary>
+    /// Books someone rated highly: <c>Any</c> with a condition is the collection's <c>some</c>, and
+    /// the condition is written as a filter on one review.
+    /// </summary>
+    [Test]
+    public void A_search_for_books_with_a_review_at_or_above_a_rating()
+    {
+        int rating = 4;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.InPrint && b.Reviews.Any(r => r.Rating >= rating && r.Reviewer != "anonymous")))
+            .Variable(rating);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: Int) { books(where: { inPrint: { eq: true }, "
+                + "reviews: { some: { rating: { gte: $v0 }, reviewer: { neq: \"anonymous\" } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":4}"""));
+        });
+    }
+
+    /// <summary>Books every reviewer liked: <c>All</c> is the collection's <c>all</c>.</summary>
+    [Test]
+    public void A_search_for_books_every_reviewer_liked()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+            .Where(b => b.Reviews.All(r => r.Rating > 3)));
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query { books(where: { reviews: { all: { rating: { gt: 3 } } } }) { " + Fields + " } }"));
+    }
+
+    /// <summary>
+    /// Books no one panned: a negated <c>Any</c> is the collection's <c>none</c>.
+    /// </summary>
+    [Test]
+    public void A_search_for_books_no_reviewer_panned()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+            .Where(b => !b.Reviews.Any(r => r.Rating == 1)));
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query { books(where: { reviews: { none: { rating: { eq: 1 } } } }) { " + Fields + " } }"));
+    }
+
+    /// <summary>
+    /// Over a list of scalars the element is the field, so its comparison sits directly under the
+    /// quantifier.
+    /// </summary>
+    [Test]
+    public void A_search_on_a_list_of_tags()
+    {
+        string tag = "classic";
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Tags.Any(t => t == tag) && b.Reviews.All(r => r.Rating >= 3)))
+            .Variable(tag);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: String) { books(where: { tags: { some: { eq: $v0 } }, "
+                + "reviews: { all: { rating: { gte: 3 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":"classic"}"""));
+        });
+    }
+
+    /// <summary>A quantifier's condition travels in the filter's JSON like any other.</summary>
+    [Test]
+    public void A_quantifier_in_a_filter_kept_in_one_variable()
+    {
+        string reviewer = "Ursula";
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books", o => o.InlineFilter = false)
+                .Where(b => b.Reviews.Any(r => r.Reviewer == reviewer)))
+            .Variable(reviewer);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo(
+                """{"v0":{"reviews":{"some":{"reviewer":{"eq":"Ursula"}}}}}"""));
+        });
+    }
+
+    /// <summary>
+    /// Whether a collection has anything in it: <c>Any()</c> without a condition is its <c>any</c>
+    /// flag, and negated that flag is false.
+    /// </summary>
+    [Test]
+    public void A_search_for_books_with_and_without_reviews()
+    {
+        var reviewed = new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => b.Reviews.Any()));
+        var unreviewed = new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => !b.Reviews.Any()));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reviewed.Document, Is.EqualTo(
+                "query { books(where: { reviews: { any: true } }) { " + Fields + " } }"));
+            Assert.That(unreviewed.Document, Is.EqualTo(
+                "query { books(where: { reviews: { any: false } }) { " + Fields + " } }"));
+        });
+    }
+
+    /// <summary>
+    /// Books reviewed by any of the critics a shopper follows: <c>Contains</c> on a property of the
+    /// element is an <c>in</c> under the quantifier.
+    /// </summary>
+    [Test]
+    public void A_search_for_books_reviewed_by_any_of_several_critics()
+    {
+        string[] critics = ["Ursula", "Gene"];
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => critics.Contains(r.Reviewer))))
+            .Variable(critics);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: [String]) { books(where: { reviews: { some: { reviewer: { in: $v0 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":["Ursula","Gene"]}"""));
+        });
+    }
+
+    /// <summary>
+    /// An enum's values are written by their schema names, in constant case, in a variable of their
+    /// own declared as the enum type: the filter's structure stays in the document, where a
+    /// server pricing the query can read it.
+    /// </summary>
+    [Test]
+    public void A_search_on_an_enum_with_contains_inside_all()
+    {
+        ReviewSource[] trusted = [ReviewSource.VerifiedPurchase, ReviewSource.StaffPick];
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.All(r => trusted.Contains(r.Source))))
+            .Variable(trusted);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: [ReviewSource]) { books(where: { reviews: { all: { source: { in: $v0 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":["VERIFIED_PURCHASE","STAFF_PICK"]}"""));
+        });
+    }
+
+    /// <summary>Enum and string <c>Contains</c> side by side in one quantifier.</summary>
+    [Test]
+    public void A_search_on_an_enum_and_a_string_with_contains_inside_any()
+    {
+        List<ReviewSource> sources = [ReviewSource.Customer];
+        List<string> critics = ["Gene"];
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => sources.Contains(r.Source) && critics.Contains(r.Reviewer))))
+            .Variable(sources)
+            .Variable(critics);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: [ReviewSource], $v1: [String]) "
+                + "{ books(where: { reviews: { some: { source: { in: $v0 }, reviewer: { in: $v1 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":["CUSTOMER"],"v1":["Gene"]}"""));
+        });
+    }
+
+    /// <summary>
+    /// An enum member named in the source is a constant: its schema name, bare, in the document.
+    /// </summary>
+    [Test]
+    public void A_fixed_enum_member_is_written_into_the_document()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+            .Where(b => b.Reviews.Any(r => r.Source == ReviewSource.StaffPick)));
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query { books(where: { reviews: { some: { source: { eq: STAFF_PICK } } } }) { " + Fields + " } }"));
+    }
+
+    /// <summary>An enum the caller passes is written by its schema name too.</summary>
+    [Test]
+    public void An_enum_parameter_is_written_by_its_schema_name()
+    {
+        ReviewSource source = ReviewSource.VerifiedPurchase;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => r.Source != source)))
+            .Variable(source);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: ReviewSource) { books(where: { reviews: { some: { source: { neq: $v0 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":"VERIFIED_PURCHASE"}"""));
+        });
+    }
+
+    /// <summary>
+    /// A negated <c>All</c> has no operation of its own in the dialect, so it is refused.
+    /// </summary>
+    [Test]
+    public void A_negated_all_is_refused()
+        => CompiledQueryAssert.Declines(
+            new CompiledQuery(GraphQLQueryable.For<Book>("books").Where(b => !b.Reviews.All(r => r.Rating > 3))),
+            says: "its predicate is outside the shape the compiler prints");
+
     /// <summary>A server that answers with errors fails the call rather than returning nothing.</summary>
     [Test]
     public void A_search_the_server_rejects_fails()

@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text;
 
 namespace Feather.GraphQL.Linq.Compiler.Tree;
@@ -80,16 +81,50 @@ internal abstract record FilterNode;
 /// <param name="Path">The field, as the schema names each step to it.</param>
 /// <param name="Operation">The dialect's name for the comparison: <c>eq</c>, <c>lte</c> and the rest.</param>
 /// <param name="Value">What it is compared with.</param>
-internal sealed record FilterCompare(EquatableArray<string> Path, string Operation, Value Value) : FilterNode;
+/// <param name="Enum">How a parameter's enum value is named on the wire, when it is one.</param>
+internal sealed record FilterCompare(EquatableArray<string> Path, string Operation, Value Value, EnumNaming? Enum = null) : FilterNode;
 
 /// <summary><c>values.Contains(e.Path)</c>: the field is one of the values.</summary>
 /// <param name="Path">The field, as the schema names each step to it.</param>
 /// <param name="Values">The parameter holding the values.</param>
 /// <param name="Scalar">What the schema calls one value, or null when that would be a guess.</param>
-internal sealed record FilterIn(EquatableArray<string> Path, Parameter Values, string? Scalar) : FilterNode;
+/// <param name="Enum">How each value is named on the wire, when the values are an enum's.</param>
+internal sealed record FilterIn(EquatableArray<string> Path, Parameter Values, string? Scalar, EnumNaming? Enum = null) : FilterNode;
+
+/// <summary>
+/// How an enum's values are written: each member by the name the schema gives it.
+/// </summary>
+/// <remarks>
+/// Written out by the compiler so the generated code maps a value with a <c>switch</c>, with no
+/// reflection at run time. A member that shares its value with an earlier one is left out, since
+/// the two cannot be told apart.
+/// </remarks>
+/// <param name="ClrType">The enum, as the generated code spells it.</param>
+/// <param name="Schema">
+/// What the schema calls the enum type, for declaring a variable of it: its own name, as
+/// HotChocolate names it by default, and as the filter input's name is defaulted from the queried type's.
+/// </param>
+/// <param name="Nullable">Whether the value written can be null.</param>
+/// <param name="Members">Each member and its name on the wire.</param>
+internal sealed record EnumNaming(string ClrType, string Schema, bool Nullable, EquatableArray<EnumName> Members);
+
+/// <summary>One enum member and what the schema calls it.</summary>
+internal readonly record struct EnumName(string Member, string Wire);
 
 /// <summary><c>e.Path.IsSupersetOf(values)</c>: the field's collection holds every one of the values.</summary>
 internal sealed record FilterSuperset(EquatableArray<string> Path, Parameter Values) : FilterNode;
+
+/// <summary>
+/// <c>e.Path.Any(x => …)</c>, <c>e.Path.All(x => …)</c> or <c>!e.Path.Any(x => …)</c>: some, every
+/// or no element of the field's collection meets a condition.
+/// </summary>
+/// <param name="Path">The collection field, as the schema names each step to it.</param>
+/// <param name="Quantifier">The dialect's name for it: <c>some</c>, <c>all</c> or <c>none</c>.</param>
+/// <param name="Element">
+/// The condition on one element, its paths relative to the element. An empty path is the element
+/// itself, which is how a list of scalars is filtered.
+/// </param>
+internal sealed record FilterQuantified(EquatableArray<string> Path, string Quantifier, FilterAnd Element) : FilterNode;
 
 /// <summary>One ordering key.</summary>
 internal sealed record OrderKey(EquatableArray<string> Path, bool Descending);
@@ -203,11 +238,17 @@ internal static class QueryTreePrinter
     private static string Term(FilterNode node)
         => node switch
         {
-            FilterCompare compare => string.Join(".", compare.Path) + " " + compare.Operation + " " + Of(compare.Value),
-            FilterIn @in => string.Join(".", @in.Path) + " in " + Of(@in.Values),
+            FilterCompare compare => Named(compare.Path) + " " + compare.Operation + " " + Of(compare.Value),
+            FilterIn @in => Named(@in.Path) + " in " + Of(@in.Values),
             FilterSuperset superset => string.Join(".", superset.Path) + " has all " + Of(superset.Values),
+            FilterQuantified quantified => string.Join(".", quantified.Path) + " " + quantified.Quantifier + " ("
+                + string.Join(" and ", quantified.Element.Terms.Select(Term)) + ")",
             _ => node.ToString()
         };
+
+    /// <summary>A path as the tree prints it; the element itself, inside a quantifier, is <c>it</c>.</summary>
+    private static string Named(EquatableArray<string> path)
+        => path.Count == 0 ? "it" : string.Join(".", path);
 
     private static string Of(Value value)
         => value switch

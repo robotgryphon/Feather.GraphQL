@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Microsoft.CodeAnalysis;
 
 namespace Feather.GraphQL.Linq.Compiler;
@@ -168,6 +169,69 @@ internal static class GraphQLTypeFacts
                 _ => null
             }
         };
+
+    /// <summary>
+    /// What the schema calls an enum member: its <c>[EnumMember(Value)]</c>, or else its name in
+    /// constant case — <c>NorthAmerica</c> is <c>NORTH_AMERICA</c>.
+    /// </summary>
+    /// <remarks>
+    /// HotChocolate's default, and the rule the runtime's own enum naming applies; the two have to
+    /// agree, so this is the same algorithm.
+    /// </remarks>
+    public static string EnumValueName(IFieldSymbol member)
+    {
+        foreach (var attribute in member.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() != "System.Runtime.Serialization.EnumMemberAttribute")
+                continue;
+
+            foreach (var named in attribute.NamedArguments)
+            {
+                if (named.Key == "Value" && named.Value.Value is string { Length: > 0 } value)
+                    return value;
+            }
+        }
+
+        string name = member.Name;
+        var builder = new System.Text.StringBuilder(name.Length + 4);
+
+        for (int i = 0; i < name.Length; i++)
+        {
+            if (i > 0 && char.IsUpper(name[i])
+                && (!char.IsUpper(name[i - 1]) || (i + 1 < name.Length && char.IsLower(name[i + 1]))))
+            {
+                builder.Append('_');
+            }
+
+            builder.Append(char.ToUpperInvariant(name[i]));
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>Every member of an enum and its schema name, one per distinct value.</summary>
+    public static Tree.EnumNaming? EnumNaming(ITypeSymbol type)
+    {
+        var underlying = UnwrapNullable(type);
+
+        if (underlying is not INamedTypeSymbol { TypeKind: TypeKind.Enum } named)
+            return null;
+
+        var seen = new HashSet<object>();
+        var members = new List<Tree.EnumName>();
+
+        foreach (var member in named.GetMembers())
+        {
+            if (member is IFieldSymbol { IsConst: true, ConstantValue: { } value } field && seen.Add(value))
+                members.Add(new Tree.EnumName(field.Name, EnumValueName(field)));
+        }
+
+        return new Tree.EnumNaming(
+            named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            named.Name,
+            !SymbolEqualityComparer.Default.Equals(type, underlying) || type.IsReferenceType,
+            Tree.EquatableArray.From(members));
+    }
 
     /// <summary>
     /// Whether a name can be written into a document unquoted.
