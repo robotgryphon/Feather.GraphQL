@@ -15,9 +15,11 @@ namespace Feather.GraphQL.Linq.Compiler.Tokenizing;
 /// Deliberately narrow. It reads a conjunction of comparisons on member paths — the shape most
 /// predicates actually are — plus the three other conditions the dialect can be certain of: a
 /// boolean member alone or negated, which stands for its comparison with <c>true</c> or
-/// <c>false</c>; <c>values.Contains(e.Field)</c>; and <c>e.Field.IsSupersetOf(values)</c>.
-/// Everything else — disjunction, negation of anything but a flag, quantifiers, string operations —
-/// is declined rather than guessed at.
+/// <c>false</c>; <c>values.Contains(e.Field)</c>; <c>e.Field.IsSupersetOf(values)</c>; and the
+/// quantifiers over a collection field — <c>Any</c> with or without a condition, <c>All</c>, and
+/// a negated <c>Any</c> — whose condition is itself read by these same rules, one element at a
+/// time. Everything else — disjunction, negation of anything else, string operations — is
+/// declined rather than guessed at.
 /// </para>
 /// <para>
 /// Every <c>Where</c> the chain applied is part of one conjunction, flattened in the order they
@@ -68,8 +70,14 @@ internal static class FilterTokenizer
                 return Comparison(binary, operation, row, chain, model, token, terms);
 
             case InvocationExpressionSyntax invocation:
-                return Superset(invocation, row, chain, model, token, terms)
+                return Quantified(invocation, negated: false, row, chain, model, token, terms)
+                    || Superset(invocation, row, chain, model, token, terms)
                     || In(invocation, row, chain, model, token, terms);
+
+            // `!e.Reviews.Any(…)`: no element meets the condition.
+            case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression, Operand: var operand }
+                when Unwrap(operand) is InvocationExpressionSyntax invocation:
+                return Quantified(invocation, negated: true, row, chain, model, token, terms);
 
             // `!e.InPrint`: the flag is false.
             case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } not:
@@ -95,8 +103,8 @@ internal static class FilterTokenizer
     {
         // Only the member-on-the-left orientation; the right side has to be a value, not another
         // member of the element.
-        if (PathResolver.Resolve(binary.Left, row, model, token) is not { } path
-            || PathResolver.Resolve(binary.Right, row, model, token) is not null)
+        if (Path(binary.Left, row, model, token) is not { } path
+            || Path(binary.Right, row, model, token) is not null)
             return false;
 
         // A `null` has no type of its own; it takes the one the comparison converts it to.
@@ -142,13 +150,121 @@ internal static class FilterTokenizer
         while (operand is ParenthesizedExpressionSyntax parenthesized)
             operand = parenthesized.Expression;
 
-        if (PathResolver.Resolve(operand, row, model, token) is not { } path
+        if (Path(operand, row, model, token) is not { } path
             || model.GetTypeInfo(operand, token).Type is not { SpecialType: SpecialType.System_Boolean })
             return false;
 
         terms.Add(new FilterCompare(path, "eq", ChainFolder.Flag(value)));
 
         return true;
+    }
+
+    /// <summary>
+    /// <c>e.Reviews.Any(r => …)</c>, <c>e.Reviews.All(r => …)</c>, <c>e.Tags.Any()</c>, and
+    /// <c>Any</c> negated: a condition on the elements of a collection field.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The condition is read by the same rules as the predicate it is part of, with the inner
+    /// lambda's parameter as the row, so its paths are the element's own. HotChocolate writes it
+    /// under the collection's <c>some</c>, <c>all</c> or <c>none</c>. Where the element is a
+    /// scalar the element itself is the field, and its comparison is written directly under the
+    /// quantifier: <c>tags: { some: { eq: "sf" } }</c>.
+    /// </para>
+    /// <para>
+    /// <c>Any()</c> without a condition is the collection's <c>any</c> flag, and negated it is
+    /// that flag false. A negated <c>All</c> has no operation of its own, so it is declined.
+    /// </para>
+    /// </remarks>
+    private static bool Quantified(
+        InvocationExpressionSyntax invocation,
+        bool negated,
+        IParameterSymbol row,
+        FoldedChain chain,
+        SemanticModel model,
+        CancellationToken token,
+        List<FilterNode> terms)
+    {
+        if (invocation.Expression is not MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Any" or "All" } member
+            || model.GetSymbolInfo(invocation, token).Symbol is not IMethodSymbol method
+            || (method.ReducedFrom ?? method) is not { ContainingType: var container }
+            || container.ToDisplayString() != "System.Linq.Enumerable")
+            return false;
+
+        if (PathResolver.Resolve(member.Expression, row, model, token) is not { } path
+            || model.GetTypeInfo(member.Expression, token).Type is not { } collection
+            || GraphQLTypeFacts.ElementType(GraphQLTypeFacts.UnwrapNullable(collection)) is null)
+            return false;
+
+        var arguments = invocation.ArgumentList.Arguments;
+
+        // `e.Tags.Any()`: the collection has at least one element.
+        if (arguments.Count == 0)
+        {
+            if (method.Name != "Any")
+                return false;
+
+            terms.Add(new FilterCompare(path, "any", ChainFolder.Flag(!negated)));
+
+            return true;
+        }
+
+        if (arguments.Count != 1
+            || (negated && method.Name != "Any")
+            || arguments[0].Expression is not LambdaExpressionSyntax { Body: ExpressionSyntax body } lambda
+            || model.GetSymbolInfo(lambda, token).Symbol is not IMethodSymbol { Parameters.Length: 1 } inner)
+            return false;
+
+        var condition = new List<FilterNode>();
+
+        if (!Collect(body, inner.Parameters[0], chain, model, token, condition)
+            || condition.Count == 0
+            || Collides(condition))
+            return false;
+
+        // A superset is written as a list of the queried type's filters, which inside a
+        // quantifier would be the wrong input type.
+        foreach (var term in condition)
+        {
+            if (term is FilterSuperset)
+                return false;
+        }
+
+        string quantifier = negated ? "none" : method.Name == "All" ? "all" : "some";
+
+        terms.Add(new FilterQuantified(path, quantifier, new FilterAnd(EquatableArray.From(condition))));
+
+        return true;
+    }
+
+    /// <summary>
+    /// The field path an expression names off <paramref name="row"/>; empty for the row itself
+    /// when the row is a scalar, as the element of a list of scalars is.
+    /// </summary>
+    private static EquatableArray<string>? Path(
+        ExpressionSyntax expression,
+        IParameterSymbol row,
+        SemanticModel model,
+        CancellationToken token)
+    {
+        if (PathResolver.Resolve(expression, row, model, token) is { } path)
+            return path;
+
+        if (Unwrap(expression) is IdentifierNameSyntax identifier
+            && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, token).Symbol, row)
+            && GraphQLTypeFacts.ScalarName(row.Type) is not null
+            && GraphQLTypeFacts.UnwrapNullable(row.Type).TypeKind != TypeKind.Enum)
+            return EquatableArray.From(new List<string>());
+
+        return null;
+    }
+
+    private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+
+        return expression;
     }
 
     /// <summary>
@@ -220,8 +336,8 @@ internal static class FilterTokenizer
         var argument = invocation.ArgumentList.Arguments[0].Expression;
 
         // The field is the argument; the values are the receiver, and come from outside the element.
-        if (PathResolver.Resolve(argument, row, model, token) is not { } path
-            || PathResolver.Resolve(member.Expression, row, model, token) is not null
+        if (Path(argument, row, model, token) is not { } path
+            || Path(member.Expression, row, model, token) is not null
             || model.GetTypeInfo(member.Expression, token).Type is not { } values
             || GraphQLTypeFacts.ElementType(values) is not { } element
             || model.GetTypeInfo(argument, token).Type is not { } field)
@@ -260,6 +376,7 @@ internal static class FilterTokenizer
             {
                 FilterCompare compare => compare.Path,
                 FilterIn @in => @in.Path,
+                FilterQuantified quantified => quantified.Path,
                 _ => EquatableArray.From(["and"])
             });
         }

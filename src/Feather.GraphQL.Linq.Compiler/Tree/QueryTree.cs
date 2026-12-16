@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text;
 
 namespace Feather.GraphQL.Linq.Compiler.Tree;
@@ -90,6 +91,18 @@ internal sealed record FilterIn(EquatableArray<string> Path, Parameter Values, s
 
 /// <summary><c>e.Path.IsSupersetOf(values)</c>: the field's collection holds every one of the values.</summary>
 internal sealed record FilterSuperset(EquatableArray<string> Path, Parameter Values) : FilterNode;
+
+/// <summary>
+/// <c>e.Path.Any(x => …)</c>, <c>e.Path.All(x => …)</c> or <c>!e.Path.Any(x => …)</c>: some, every
+/// or no element of the field's collection meets a condition.
+/// </summary>
+/// <param name="Path">The collection field, as the schema names each step to it.</param>
+/// <param name="Quantifier">The dialect's name for it: <c>some</c>, <c>all</c> or <c>none</c>.</param>
+/// <param name="Element">
+/// The condition on one element, its paths relative to the element. An empty path is the element
+/// itself, which is how a list of scalars is filtered.
+/// </param>
+internal sealed record FilterQuantified(EquatableArray<string> Path, string Quantifier, FilterAnd Element) : FilterNode;
 
 /// <summary>One ordering key.</summary>
 internal sealed record OrderKey(EquatableArray<string> Path, bool Descending);
@@ -203,11 +216,17 @@ internal static class QueryTreePrinter
     private static string Term(FilterNode node)
         => node switch
         {
-            FilterCompare compare => string.Join(".", compare.Path) + " " + compare.Operation + " " + Of(compare.Value),
-            FilterIn @in => string.Join(".", @in.Path) + " in " + Of(@in.Values),
+            FilterCompare compare => Named(compare.Path) + " " + compare.Operation + " " + Of(compare.Value),
+            FilterIn @in => Named(@in.Path) + " in " + Of(@in.Values),
             FilterSuperset superset => string.Join(".", superset.Path) + " has all " + Of(superset.Values),
+            FilterQuantified quantified => string.Join(".", quantified.Path) + " " + quantified.Quantifier + " ("
+                + string.Join(" and ", quantified.Element.Terms.Select(Term)) + ")",
             _ => node.ToString()
         };
+
+    /// <summary>A path as the tree prints it; the element itself, inside a quantifier, is <c>it</c>.</summary>
+    private static string Named(EquatableArray<string> path)
+        => path.Count == 0 ? "it" : string.Join(".", path);
 
     private static string Of(Value value)
         => value switch

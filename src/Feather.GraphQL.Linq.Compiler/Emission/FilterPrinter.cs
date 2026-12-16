@@ -85,10 +85,37 @@ internal sealed record PrintedFilter(
 internal static class FilterPrinter
 {
     /// <summary>One condition in the form the printer walks: a path to a leaf, and what goes there.</summary>
+    /// <param name="Path">The field, as the schema names each step to it; empty for the element itself.</param>
+    /// <param name="Operation">The dialect's name for what is done at the leaf.</param>
+    /// <param name="Fixed">The value, when the compiler knows it.</param>
+    /// <param name="Hole">Where the value comes from, when it does not.</param>
+    /// <param name="Nested">
+    /// For a quantifier, the condition on one element, written as the operation's object.
+    /// </param>
     private sealed record Clause(
-        IReadOnlyList<string> Path, string Operation, Constant? Fixed, FilterHole? Hole);
+        IReadOnlyList<string> Path, string Operation, Constant? Fixed, FilterHole? Hole, List<Clause>? Nested = null);
 
     public static PrintedFilter Print(FilterAnd filter)
+    {
+        var clauses = Clauses(filter);
+
+        var steps = new StepBuilder();
+        var literal = new StepBuilder();
+        var holes = new List<FilterHole>();
+        bool writable = true;
+
+        steps.Const("{");
+        literal.Const("{ ");
+
+        Write(steps, literal, clauses, prefix: [], depth: 0, holes, ref writable);
+
+        steps.Const("}");
+        literal.Const(" }");
+
+        return new PrintedFilter(steps.Steps, literal.Steps, holes, writable);
+    }
+
+    private static List<Clause> Clauses(FilterAnd filter)
     {
         var clauses = new List<Clause>();
 
@@ -127,23 +154,16 @@ internal static class FilterPrinter
                         superset.Values.Name, null, new FilterRepeat(prefix.ToString(), new string('}', superset.Path.Count + 2)))));
                     break;
                 }
+
+                // { "reviews": { "some": { "rating": { "gte": 4 } } } }: the element's condition
+                // is a filter of its own, written as the quantifier's object.
+                case FilterQuantified quantified:
+                    clauses.Add(new Clause(quantified.Path, quantified.Quantifier, null, null, Clauses(quantified.Element)));
+                    break;
             }
         }
 
-        var steps = new StepBuilder();
-        var literal = new StepBuilder();
-        var holes = new List<FilterHole>();
-        bool writable = true;
-
-        steps.Const("{");
-        literal.Const("{ ");
-
-        Write(steps, literal, clauses, prefix: [], depth: 0, holes, ref writable);
-
-        steps.Const("}");
-        literal.Const(" }");
-
-        return new PrintedFilter(steps.Steps, literal.Steps, holes, writable);
+        return clauses;
     }
 
     /// <summary>Emits every clause under one prefix, grouping those that descend together.</summary>
@@ -157,17 +177,34 @@ internal static class FilterPrinter
         ref bool writable)
     {
         var written = new HashSet<string>();
+        int members = 0;
 
         foreach (var clause in clauses)
         {
+            // A condition on the element itself, inside a quantifier over a list of scalars: its
+            // operation is a member of this level, with nothing to descend through.
+            if (clause.Path.Count == depth && depth == 0)
+            {
+                steps.Separated(members);
+                literal.Separated(members, ", ");
+                members++;
+
+                if (!GraphQLTypeFacts.IsGraphQLName(clause.Operation))
+                    writable = false;
+
+                Operation(steps, literal, clause, holes, ref writable);
+                continue;
+            }
+
             if (!StartsWith(clause.Path, prefix) || written.Contains(clause.Path[depth]))
                 continue;
 
             string segment = clause.Path[depth];
 
             // Bytes carry no commas of their own, so this level separates its members.
-            steps.Separated(written.Count);
-            literal.Separated(written.Count, ", ");
+            steps.Separated(members);
+            literal.Separated(members, ", ");
+            members++;
             written.Add(segment);
 
             steps.Property(segment);
@@ -205,25 +242,47 @@ internal static class FilterPrinter
             }
 
             steps.Const("{");
-            steps.Property(clause.Operation);
             literal.Const("{ ");
-            literal.Name(clause.Operation);
 
-            // A value the compiler knows is written as itself; any other is a hole.
-            if (clause.Fixed is { } known)
-            {
-                steps.Const(known.Json);
-                literal.Const(known.Literal);
-            }
-            else
-            {
-                steps.Hole(holes.Count);
-                literal.Hole(holes.Count);
-                holes.Add(clause.Hole!);
-            }
+            Operation(steps, literal, clause, holes, ref writable);
 
             steps.Const("}");
             literal.Const(" }");
+        }
+    }
+
+    /// <summary>A clause's operation and what it takes: a value, a hole, or a quantifier's filter.</summary>
+    private static void Operation(
+        StepBuilder steps,
+        StepBuilder literal,
+        Clause clause,
+        List<FilterHole> holes,
+        ref bool writable)
+    {
+        steps.Property(clause.Operation);
+        literal.Name(clause.Operation);
+
+        if (clause.Nested is { } nested)
+        {
+            steps.Const("{");
+            literal.Const("{ ");
+
+            Write(steps, literal, nested, prefix: [], depth: 0, holes, ref writable);
+
+            steps.Const("}");
+            literal.Const(" }");
+        }
+        // A value the compiler knows is written as itself; any other is a hole.
+        else if (clause.Fixed is { } known)
+        {
+            steps.Const(known.Json);
+            literal.Const(known.Literal);
+        }
+        else
+        {
+            steps.Hole(holes.Count);
+            literal.Hole(holes.Count);
+            holes.Add(clause.Hole!);
         }
     }
 
