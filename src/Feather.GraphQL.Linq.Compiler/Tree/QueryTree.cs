@@ -81,13 +81,31 @@ internal abstract record FilterNode;
 /// <param name="Path">The field, as the schema names each step to it.</param>
 /// <param name="Operation">The dialect's name for the comparison: <c>eq</c>, <c>lte</c> and the rest.</param>
 /// <param name="Value">What it is compared with.</param>
-internal sealed record FilterCompare(EquatableArray<string> Path, string Operation, Value Value) : FilterNode;
+/// <param name="Enum">How a parameter's enum value is named on the wire, when it is one.</param>
+internal sealed record FilterCompare(EquatableArray<string> Path, string Operation, Value Value, EnumNaming? Enum = null) : FilterNode;
 
 /// <summary><c>values.Contains(e.Path)</c>: the field is one of the values.</summary>
 /// <param name="Path">The field, as the schema names each step to it.</param>
 /// <param name="Values">The parameter holding the values.</param>
 /// <param name="Scalar">What the schema calls one value, or null when that would be a guess.</param>
-internal sealed record FilterIn(EquatableArray<string> Path, Parameter Values, string? Scalar) : FilterNode;
+/// <param name="Enum">How each value is named on the wire, when the values are an enum's.</param>
+internal sealed record FilterIn(EquatableArray<string> Path, Parameter Values, string? Scalar, EnumNaming? Enum = null) : FilterNode;
+
+/// <summary>
+/// How an enum's values are written: each member by the name the schema gives it.
+/// </summary>
+/// <remarks>
+/// Written out by the compiler so the generated code maps a value with a <c>switch</c>, with no
+/// reflection at run time. A member that shares its value with an earlier one is left out, since
+/// the two cannot be told apart.
+/// </remarks>
+/// <param name="ClrType">The enum, as the generated code spells it.</param>
+/// <param name="Nullable">Whether the value written can be null.</param>
+/// <param name="Members">Each member and its name on the wire.</param>
+internal sealed record EnumNaming(string ClrType, bool Nullable, EquatableArray<EnumName> Members);
+
+/// <summary>One enum member and what the schema calls it.</summary>
+internal readonly record struct EnumName(string Member, string Wire);
 
 /// <summary><c>e.Path.IsSupersetOf(values)</c>: the field's collection holds every one of the values.</summary>
 internal sealed record FilterSuperset(EquatableArray<string> Path, Parameter Values) : FilterNode;

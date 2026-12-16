@@ -114,9 +114,41 @@ internal static class FilterTokenizer
             || valueType.TypeKind == TypeKind.Error)
             return false;
 
-        // An enum reaches the wire as its schema name, which is a rule nothing here owns.
-        if (GraphQLTypeFacts.UnwrapNullable(valueType).TypeKind == TypeKind.Enum)
-            return false;
+        // An enum reaches the wire as its schema name, and the dialect only says whether it is
+        // or is not one.
+        if (GraphQLTypeFacts.EnumNaming(valueType) is { } naming)
+        {
+            if (operation is not ("eq" or "neq"))
+                return false;
+
+            // A member named in the source is written by its schema name, bare in the document.
+            if (model.GetSymbolInfo(Unwrap(binary.Right), token).Symbol is IFieldSymbol { IsConst: true } member
+                && member.ContainingType.TypeKind == TypeKind.Enum)
+            {
+                string wire = GraphQLTypeFacts.EnumValueName(member);
+                terms.Add(new FilterCompare(path, operation, new Constant(wire, "\"" + wire + "\"")));
+
+                return true;
+            }
+
+            switch (chain.ValueOf(binary.Right))
+            {
+                case Constant { Literal: "null" } nothing:
+                    terms.Add(new FilterCompare(path, operation, nothing));
+
+                    return true;
+
+                // The schema's name for the enum type would be a guess, so the variable cannot
+                // declare itself and the filter travels whole.
+                case Parameter passed:
+                    terms.Add(new FilterCompare(path, operation, passed with { Scalar = null }, naming));
+
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
 
         if (chain.ValueOf(binary.Right) is not { } value)
             return false;
@@ -252,8 +284,8 @@ internal static class FilterTokenizer
 
         if (Unwrap(expression) is IdentifierNameSyntax identifier
             && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, token).Symbol, row)
-            && GraphQLTypeFacts.ScalarName(row.Type) is not null
-            && GraphQLTypeFacts.UnwrapNullable(row.Type).TypeKind != TypeKind.Enum)
+            && (GraphQLTypeFacts.ScalarName(row.Type) is not null
+                || GraphQLTypeFacts.UnwrapNullable(row.Type).TypeKind == TypeKind.Enum))
             return EquatableArray.From(new List<string>());
 
         return null;
@@ -343,13 +375,23 @@ internal static class FilterTokenizer
             || model.GetTypeInfo(argument, token).Type is not { } field)
             return false;
 
-        if (GraphQLTypeFacts.ScalarName(element) is not { } scalar
-            || GraphQLTypeFacts.UnwrapNullable(element).TypeKind == TypeKind.Enum
-            || !SymbolEqualityComparer.Default.Equals(
+        if (!SymbolEqualityComparer.Default.Equals(
                 GraphQLTypeFacts.UnwrapNullable(element), GraphQLTypeFacts.UnwrapNullable(field)))
             return false;
 
         if (chain.ValueOf(member.Expression) is not Parameter parameter)
+            return false;
+
+        // An enum's values are each written by their schema name. The schema's name for the enum
+        // type would be a guess, so the list cannot declare itself and the filter travels whole.
+        if (GraphQLTypeFacts.EnumNaming(element) is { } naming)
+        {
+            terms.Add(new FilterIn(path, parameter, null, naming));
+
+            return true;
+        }
+
+        if (GraphQLTypeFacts.ScalarName(element) is not { } scalar)
             return false;
 
         terms.Add(new FilterIn(path, parameter, "[" + scalar + "]"));

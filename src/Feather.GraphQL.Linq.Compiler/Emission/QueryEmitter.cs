@@ -453,7 +453,8 @@ internal static class QueryEmitter
                 if (step.Hole < 0)
                     plan.Const(step.Json);
                 else if (variant.Holes[step.Hole].Each is { } each)
-                    plan.Each(variant.Holes[step.Hole].Binding, each.Prefix, each.Suffix);
+                    plan.Each(variant.Holes[step.Hole].Binding, each.Prefix, each.Suffix,
+                        each.Enum is { } naming ? item => FilterPrinter.EnumSwitch(naming, item) : null);
                 else
                     plan.Value(variant.Holes[step.Hole].Binding);
             }

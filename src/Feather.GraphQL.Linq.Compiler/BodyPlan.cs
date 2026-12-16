@@ -25,7 +25,8 @@ internal sealed class BodyPlan
     private readonly List<Step> _steps = [];
 
     /// <summary>One run of the body: JSON that was known, or a value that was not.</summary>
-    internal readonly record struct Step(bool IsValue, string Text, string? Prefix = null, string? Suffix = null)
+    internal readonly record struct Step(
+        bool IsValue, string Text, string? Prefix = null, string? Suffix = null, Func<string, string>? Item = null)
     {
         /// <summary>Whether this writes a sequence, one wrapped element at a time.</summary>
         public bool IsEach => Prefix is not null;
@@ -73,10 +74,16 @@ internal sealed class BodyPlan
     /// A sequence written as a JSON array, each element between <paramref name="prefix" /> and
     /// <paramref name="suffix" />. A null sequence is written as an empty array.
     /// </summary>
-    public void Each(string expression, string prefix, string suffix)
+    /// <param name="expression">The sequence.</param>
+    /// <param name="prefix">The JSON before each element.</param>
+    /// <param name="suffix">The JSON after each element.</param>
+    /// <param name="item">
+    /// What is written for one element, given the element's local; the element itself when null.
+    /// </param>
+    public void Each(string expression, string prefix, string suffix, Func<string, string>? item = null)
     {
         Flush();
-        _steps.Add(new Step(true, expression, prefix, suffix));
+        _steps.Add(new Step(true, expression, prefix, suffix, item));
     }
 
     public void Separated(int written)
@@ -157,7 +164,7 @@ internal sealed class BodyPlan
             .Append(inner).Append("    if (!").Append(first).Append(") ").Append(body).Append(".WriteRaw(\",\"u8);\n")
             .Append(inner).Append("    ").Append(first).Append(" = false;\n")
             .Append(inner).Append("    ").Append(body).Append(".WriteRaw(").Append(Utf8(step.Prefix!)).Append(");\n")
-            .Append(inner).Append("    ").Append(body).Append(".Write(").Append(item).Append(");\n")
+            .Append(inner).Append("    ").Append(body).Append(".Write(").Append(step.Item is { } written ? written(item) : item).Append(");\n")
             .Append(inner).Append("    ").Append(body).Append(".WriteRaw(").Append(Utf8(step.Suffix!)).Append(");\n")
             .Append(inner).Append("}\n")
             .Append(indent).Append("}\n")

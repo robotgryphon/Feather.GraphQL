@@ -366,6 +366,92 @@ public class SearchingTests
     }
 
     /// <summary>
+    /// Books reviewed by any of the critics a shopper follows: <c>Contains</c> on a property of the
+    /// element is an <c>in</c> under the quantifier.
+    /// </summary>
+    [Test]
+    public void A_search_for_books_reviewed_by_any_of_several_critics()
+    {
+        string[] critics = ["Ursula", "Gene"];
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => critics.Contains(r.Reviewer))))
+            .Variable(critics);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: [String]) { books(where: { reviews: { some: { reviewer: { in: $v0 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":["Ursula","Gene"]}"""));
+        });
+    }
+
+    /// <summary>
+    /// An enum's values are written by their schema names, in constant case. The schema's name for
+    /// the enum type would be a guess, so the filter travels whole in one variable.
+    /// </summary>
+    [Test]
+    public void A_search_on_an_enum_with_contains_inside_all()
+    {
+        ReviewSource[] trusted = [ReviewSource.VerifiedPurchase, ReviewSource.StaffPick];
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.All(r => trusted.Contains(r.Source))))
+            .Variable(trusted);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo(
+                """{"v0":{"reviews":{"all":{"source":{"in":["VERIFIED_PURCHASE","STAFF_PICK"]}}}}}"""));
+        });
+    }
+
+    /// <summary>Enum and string <c>Contains</c> side by side in one quantifier.</summary>
+    [Test]
+    public void A_search_on_an_enum_and_a_string_with_contains_inside_any()
+    {
+        List<ReviewSource> sources = [ReviewSource.Customer];
+        List<string> critics = ["Gene"];
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => sources.Contains(r.Source) && critics.Contains(r.Reviewer))))
+            .Variable(sources)
+            .Variable(critics);
+
+        Assert.That(query.Variables, Is.EqualTo(
+            """{"v0":{"reviews":{"some":{"source":{"in":["CUSTOMER"]},"reviewer":{"in":["Gene"]}}}}}"""));
+    }
+
+    /// <summary>
+    /// An enum member named in the source is a constant: its schema name, bare, in the document.
+    /// </summary>
+    [Test]
+    public void A_fixed_enum_member_is_written_into_the_document()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+            .Where(b => b.Reviews.Any(r => r.Source == ReviewSource.StaffPick)));
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query { books(where: { reviews: { some: { source: { eq: STAFF_PICK } } } }) { " + Fields + " } }"));
+    }
+
+    /// <summary>An enum the caller passes is written by its schema name too.</summary>
+    [Test]
+    public void An_enum_parameter_is_written_by_its_schema_name()
+    {
+        ReviewSource source = ReviewSource.VerifiedPurchase;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => r.Source != source)))
+            .Variable(source);
+
+        Assert.That(query.Variables, Is.EqualTo(
+            """{"v0":{"reviews":{"some":{"source":{"neq":"VERIFIED_PURCHASE"}}}}}"""));
+    }
+
+    /// <summary>
     /// A negated <c>All</c> has no operation of its own in the dialect, so it is refused.
     /// </summary>
     [Test]

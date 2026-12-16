@@ -23,7 +23,8 @@ internal sealed record FilterHole(string Binding, string? Scalar = null, FilterR
 /// Whether the elements are whole filters (an <c>and:</c> list, declared as the filter input type's
 /// list) rather than scalars (an <c>in:</c> list, declared as a list of the scalar).
 /// </param>
-internal sealed record FilterRepeat(string Prefix, string Suffix, bool OfFilters = true);
+/// <param name="Enum">How each element is named on the wire, when the elements are an enum's.</param>
+internal sealed record FilterRepeat(string Prefix, string Suffix, bool OfFilters = true, EnumNaming? Enum = null);
 
 /// <summary>One run of a filter: constant text, or the hole a value fills.</summary>
 /// <param name="Json">The constant, when this is one.</param>
@@ -128,12 +129,13 @@ internal static class FilterPrinter
                     break;
 
                 case FilterCompare { Value: Parameter parameter } compare:
-                    clauses.Add(new Clause(compare.Path, compare.Operation, null, new FilterHole(parameter.Name, parameter.Scalar)));
+                    clauses.Add(new Clause(compare.Path, compare.Operation, null, new FilterHole(
+                        compare.Enum is { } naming ? EnumSwitch(naming, parameter.Name) : parameter.Name, parameter.Scalar)));
                     break;
 
                 case FilterIn @in:
                     clauses.Add(new Clause(@in.Path, "in", null,
-                        new FilterHole(@in.Values.Name, @in.Scalar, new FilterRepeat("", "", OfFilters: false))));
+                        new FilterHole(@in.Values.Name, @in.Scalar, new FilterRepeat("", "", OfFilters: false, @in.Enum))));
                     break;
 
                 // { "and": [{ "tags": { "some": { "eq": <value> } } }, …] }, one per value: the
@@ -164,6 +166,60 @@ internal static class FilterPrinter
         }
 
         return clauses;
+    }
+
+    /// <summary>
+    /// An enum value as its schema name: a <c>switch</c> over the members, so nothing is looked up
+    /// at run time.
+    /// </summary>
+    /// <remarks>
+    /// A value that is no member — a combination of flags, or a number cast to the enum — has no
+    /// name in the schema, and throws rather than sends something the server would reject.
+    /// </remarks>
+    public static string EnumSwitch(EnumNaming naming, string expression)
+    {
+        var text = new StringBuilder("(").Append(expression).Append(" switch { ");
+
+        if (naming.Nullable)
+            text.Append("null => null, ");
+
+        foreach (var member in naming.Members)
+        {
+            text.Append(naming.ClrType).Append('.').Append(member.Member).Append(" => ");
+            Literal(text, member.Wire);
+            text.Append(", ");
+        }
+
+        text.Append("var __unnamed => throw new global::System.ArgumentOutOfRangeException(");
+        Literal(text, expression);
+        text.Append(", __unnamed, ");
+        Literal(text, "The value has no name in the schema's " + naming.ClrType.Replace("global::", "") + " enum.");
+        text.Append(") })");
+
+        return text.ToString();
+    }
+
+    /// <summary>A C# string literal.</summary>
+    private static void Literal(StringBuilder text, string value)
+    {
+        text.Append('"');
+
+        foreach (char c in value)
+        {
+            switch (c)
+            {
+                case '"': text.Append("\\\""); break;
+                case '\\': text.Append("\\\\"); break;
+                default:
+                    if (c < ' ')
+                        text.Append("\\u").Append(((int)c).ToString("x4"));
+                    else
+                        text.Append(c);
+                    break;
+            }
+        }
+
+        text.Append('"');
     }
 
     /// <summary>Emits every clause under one prefix, grouping those that descend together.</summary>
