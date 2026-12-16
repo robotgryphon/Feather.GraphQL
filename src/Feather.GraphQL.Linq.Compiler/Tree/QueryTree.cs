@@ -100,9 +100,13 @@ internal sealed record FilterIn(EquatableArray<string> Path, Parameter Values, s
 /// the two cannot be told apart.
 /// </remarks>
 /// <param name="ClrType">The enum, as the generated code spells it.</param>
+/// <param name="Schema">
+/// What the schema calls the enum type, for declaring a variable of it: its own name, as
+/// HotChocolate names it by default, and as the filter input's name is defaulted from the queried type's.
+/// </param>
 /// <param name="Nullable">Whether the value written can be null.</param>
 /// <param name="Members">Each member and its name on the wire.</param>
-internal sealed record EnumNaming(string ClrType, bool Nullable, EquatableArray<EnumName> Members);
+internal sealed record EnumNaming(string ClrType, string Schema, bool Nullable, EquatableArray<EnumName> Members);
 
 /// <summary>One enum member and what the schema calls it.</summary>
 internal readonly record struct EnumName(string Member, string Wire);

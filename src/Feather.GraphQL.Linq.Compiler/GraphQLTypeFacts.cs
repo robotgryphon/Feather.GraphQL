@@ -228,6 +228,7 @@ internal static class GraphQLTypeFacts
 
         return new Tree.EnumNaming(
             named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            named.Name,
             !SymbolEqualityComparer.Default.Equals(type, underlying) || type.IsReferenceType,
             Tree.EquatableArray.From(members));
     }

@@ -138,10 +138,10 @@ internal static class FilterTokenizer
 
                     return true;
 
-                // The schema's name for the enum type would be a guess, so the variable cannot
-                // declare itself and the filter travels whole.
+                // A variable of its own, declared as the enum type, so the filter's structure stays
+                // in the document where a server can read it.
                 case Parameter passed:
-                    terms.Add(new FilterCompare(path, operation, passed with { Scalar = null }, naming));
+                    terms.Add(new FilterCompare(path, operation, passed with { Scalar = naming.Schema }, naming));
 
                     return true;
 
@@ -382,11 +382,11 @@ internal static class FilterTokenizer
         if (chain.ValueOf(member.Expression) is not Parameter parameter)
             return false;
 
-        // An enum's values are each written by their schema name. The schema's name for the enum
-        // type would be a guess, so the list cannot declare itself and the filter travels whole.
+        // An enum's values are each written by their schema name, in a list variable declared as
+        // the enum type.
         if (GraphQLTypeFacts.EnumNaming(element) is { } naming)
         {
-            terms.Add(new FilterIn(path, parameter, null, naming));
+            terms.Add(new FilterIn(path, parameter, "[" + naming.Schema + "]", naming));
 
             return true;
         }

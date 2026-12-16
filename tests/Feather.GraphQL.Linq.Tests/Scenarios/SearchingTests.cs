@@ -387,8 +387,9 @@ public class SearchingTests
     }
 
     /// <summary>
-    /// An enum's values are written by their schema names, in constant case. The schema's name for
-    /// the enum type would be a guess, so the filter travels whole in one variable.
+    /// An enum's values are written by their schema names, in constant case, in a variable of their
+    /// own declared as the enum type: the filter's structure stays in the document, where a
+    /// server pricing the query can read it.
     /// </summary>
     [Test]
     public void A_search_on_an_enum_with_contains_inside_all()
@@ -402,9 +403,8 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo(
-                """{"v0":{"reviews":{"all":{"source":{"in":["VERIFIED_PURCHASE","STAFF_PICK"]}}}}}"""));
+                "query($v0: [ReviewSource]) { books(where: { reviews: { all: { source: { in: $v0 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":["VERIFIED_PURCHASE","STAFF_PICK"]}"""));
         });
     }
 
@@ -420,8 +420,13 @@ public class SearchingTests
             .Variable(sources)
             .Variable(critics);
 
-        Assert.That(query.Variables, Is.EqualTo(
-            """{"v0":{"reviews":{"some":{"source":{"in":["CUSTOMER"]},"reviewer":{"in":["Gene"]}}}}}"""));
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: [ReviewSource], $v1: [String]) "
+                + "{ books(where: { reviews: { some: { source: { in: $v0 }, reviewer: { in: $v1 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":["CUSTOMER"],"v1":["Gene"]}"""));
+        });
     }
 
     /// <summary>
@@ -447,8 +452,12 @@ public class SearchingTests
                 .Where(b => b.Reviews.Any(r => r.Source != source)))
             .Variable(source);
 
-        Assert.That(query.Variables, Is.EqualTo(
-            """{"v0":{"reviews":{"some":{"source":{"neq":"VERIFIED_PURCHASE"}}}}}"""));
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: ReviewSource) { books(where: { reviews: { some: { source: { neq: $v0 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":"VERIFIED_PURCHASE"}"""));
+        });
     }
 
     /// <summary>
