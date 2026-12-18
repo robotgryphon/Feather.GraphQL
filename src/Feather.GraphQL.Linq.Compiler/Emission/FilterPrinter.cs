@@ -81,7 +81,8 @@ internal sealed record PrintedFilter(
 /// surest way to keep them agreeing is for the same loop to write both. They differ only in how a
 /// name and a value are spelled: JSON quotes its field names, a GraphQL literal does not, and where
 /// JSON leaves a hole for the value the literal leaves one for the variable that carries it.
-/// Conditions sharing a path prefix are nested under it, as the dialect writes them.
+/// Conditions sharing a path prefix are nested under it, as the dialect writes them, and conditions
+/// on the very same field are written as the operations of its one object.
 /// </remarks>
 internal static class FilterPrinter
 {
@@ -297,14 +298,44 @@ internal static class FilterPrinter
                 continue;
             }
 
+            // Every operation on this one field shares its object: `reviews: { some: …, all: … }`.
             steps.Const("{");
             literal.Const("{ ");
 
-            Operation(steps, literal, clause, holes, ref writable);
+            int operations = 0;
+
+            foreach (var sibling in clauses)
+            {
+                if (!SamePath(sibling.Path, clause.Path))
+                    continue;
+
+                if (!Writable(sibling))
+                    writable = false;
+
+                steps.Separated(operations);
+                literal.Separated(operations, ", ");
+                operations++;
+
+                Operation(steps, literal, sibling, holes, ref writable);
+            }
 
             steps.Const("}");
             literal.Const(" }");
         }
+    }
+
+    private static bool SamePath(IReadOnlyList<string> left, IReadOnlyList<string> right)
+    {
+        if (left.Count != right.Count)
+            return false;
+
+        for (int i = 0; i < left.Count; i++)
+        {
+            if (left[i] != right[i])
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>A clause's operation and what it takes: a value, a hole, or a quantifier's filter.</summary>

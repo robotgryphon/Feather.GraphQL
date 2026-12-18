@@ -18,8 +18,10 @@ namespace Feather.GraphQL.Linq.Compiler.Tokenizing;
 /// <c>false</c>; <c>values.Contains(e.Field)</c>; <c>e.Field.IsSupersetOf(values)</c>; and the
 /// quantifiers over a collection field — <c>Any</c> with or without a condition, <c>All</c>, and
 /// a negated <c>Any</c> — whose condition is itself read by these same rules, one element at a
-/// time. Everything else — disjunction, negation of anything else, string operations — is
-/// declined rather than guessed at.
+/// time. Several conditions may name one field — <c>Any</c> and <c>All</c> over the same
+/// collection, or both ends of a range — as long as each is a different operation. Everything
+/// else — disjunction, negation of anything else, string operations — is declined rather than
+/// guessed at.
 /// </para>
 /// <para>
 /// Every <c>Where</c> the chain applied is part of one conjunction, flattened in the order they
@@ -400,27 +402,40 @@ internal static class FilterTokenizer
     }
 
     /// <summary>
-    /// Whether two conditions name the same field, or one names a field inside the other's.
+    /// Whether two conditions would be written as two members of the same name: the same operation
+    /// on the same field, or one condition on a field inside another's.
     /// </summary>
     /// <remarks>
-    /// The dialect writes a filter as one object, so two conditions on one field would be two
-    /// members of the same name — which is where the only way out is an explicit <c>and:</c>
-    /// array, and this declines rather than reproduces that.
+    /// <para>
+    /// The dialect writes a filter as one object, so two conditions on one field are one member
+    /// holding both operations — <c>reviews: { some: { … }, all: { … } }</c>, or
+    /// <c>price: { gte: $v0, lte: $v1 }</c> — and that is only possible while the operations
+    /// differ. Two of the same operation would be two members of the same name, which is where the
+    /// only way out is an explicit <c>and:</c> array, and this declines rather than reproduces that.
+    /// </para>
+    /// <para>
+    /// Every operation on one field is a condition the element has to meet, so writing them side
+    /// by side says what the conjunction said.
+    /// </para>
     /// </remarks>
     private static bool Collides(List<FilterNode> terms)
     {
         var paths = new List<EquatableArray<string>>();
+        var operations = new List<string>();
 
         foreach (var term in terms)
         {
             // A superset is written under the filter's own `and`, which nothing else names.
-            paths.Add(term switch
+            (EquatableArray<string> path, string operation) = term switch
             {
-                FilterCompare compare => compare.Path,
-                FilterIn @in => @in.Path,
-                FilterQuantified quantified => quantified.Path,
-                _ => EquatableArray.From(["and"])
-            });
+                FilterCompare compare => (compare.Path, compare.Operation),
+                FilterIn @in => (@in.Path, "in"),
+                FilterQuantified quantified => (quantified.Path, quantified.Quantifier),
+                _ => (EquatableArray.From(["and"]), "")
+            };
+
+            paths.Add(path);
+            operations.Add(operation);
         }
 
         for (int i = 0; i < paths.Count; i++)
@@ -431,8 +446,14 @@ internal static class FilterTokenizer
                 while (shared < paths[i].Count && shared < paths[j].Count && paths[i][shared] == paths[j][shared])
                     shared++;
 
-                if (shared == paths[i].Count || shared == paths[j].Count)
-                    return true;
+                if (shared != paths[i].Count && shared != paths[j].Count)
+                    continue;
+
+                // One field, two different operations: both are written in its one object.
+                if (paths[i].Count == paths[j].Count && operations[i] != operations[j])
+                    continue;
+
+                return true;
             }
         }
 
