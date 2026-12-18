@@ -530,6 +530,28 @@ public class SearchingTests
         });
     }
 
+    /// <summary>
+    /// Reviewed at all, and every review a good one: <c>Any()</c> is the collection's <c>any</c>
+    /// flag beside its <c>all</c>.
+    /// </summary>
+    [Test]
+    public void A_search_with_any_and_a_conditional_all_over_the_same_reviews()
+    {
+        int rating = 3;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any() && b.Reviews.All(r => r.Rating >= rating)))
+            .Variable(rating);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: Int) { books(where: { reviews: { any: true, all: { rating: { gte: $v0 } } } }) { "
+                + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":3}"""));
+        });
+    }
+
     /// <summary>Over a list of scalars, too: some tag is the one asked for, and every tag is short.</summary>
     [Test]
     public void A_search_with_any_and_all_over_the_same_tags()
