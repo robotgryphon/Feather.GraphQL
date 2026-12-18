@@ -666,6 +666,7 @@ interceptor, which is a build error rather than a silent fallback.
 | `p.Address.City == x` | `{ address: { city: { eq: … } } }` |
 | `p.Tags.Any(t => …)` / `.All(…)` | `{ tags: { some / all: { … } } }` |
 | `!p.Tags.Any(t => …)` | `{ tags: { none: { … } } }` |
+| `p.Tags.Any(…) && p.Tags.All(…)` | `{ tags: { some: { … }, all: { … } } }`, one object per field |
 
 Multiple `Where` calls merge as `&&`. Because HC filter inputs carry native `and:`/`or:`,
 disjunction translates cleanly — there is no "conjunctions only" restriction. Anything

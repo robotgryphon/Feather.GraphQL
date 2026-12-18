@@ -461,6 +461,151 @@ public class SearchingTests
     }
 
     /// <summary>
+    /// Books someone loved that nobody panned: <c>Any</c> and <c>All</c> over the same collection
+    /// are two operations of its one object.
+    /// </summary>
+    [Test]
+    public void A_search_with_any_and_all_over_the_same_reviews()
+    {
+        int rating = 5;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => r.Rating >= rating) && b.Reviews.All(r => r.Rating > 1)))
+            .Variable(rating);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: Int) { books(where: { reviews: { some: { rating: { gte: $v0 } }, "
+                + "all: { rating: { gt: 1 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":5}"""));
+        });
+    }
+
+    /// <summary>
+    /// The same search split over two <c>Where</c> calls, with a condition between them: every
+    /// <c>Where</c> is part of one conjunction, so it prints the same way.
+    /// </summary>
+    [Test]
+    public void A_search_with_any_and_all_over_the_same_reviews_in_two_wheres()
+    {
+        string critic = "Ursula";
+        ReviewSource source = ReviewSource.StaffPick;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => r.Reviewer == critic) && b.InPrint)
+                .Where(b => b.Reviews.All(r => r.Source != source)))
+            .Variable(critic)
+            .Variable(source);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: String, $v1: ReviewSource) { books(where: { reviews: { some: { reviewer: { eq: $v0 } }, "
+                + "all: { source: { neq: $v1 } } }, inPrint: { eq: true } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":"Ursula","v1":"STAFF_PICK"}"""));
+        });
+    }
+
+    /// <summary>
+    /// Every quantifier a collection has at once: reviewed at all, none panned, all from trusted
+    /// sources.
+    /// </summary>
+    [Test]
+    public void A_search_with_every_quantifier_over_the_same_reviews()
+    {
+        ReviewSource[] trusted = [ReviewSource.StaffPick];
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any() && !b.Reviews.Any(r => r.Rating == 1))
+                .Where(b => b.Reviews.All(r => trusted.Contains(r.Source))))
+            .Variable(trusted);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: [ReviewSource]) { books(where: { reviews: { any: true, none: { rating: { eq: 1 } }, "
+                + "all: { source: { in: $v0 } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":["STAFF_PICK"]}"""));
+        });
+    }
+
+    /// <summary>Over a list of scalars, too: some tag is the one asked for, and every tag is short.</summary>
+    [Test]
+    public void A_search_with_any_and_all_over_the_same_tags()
+    {
+        string tag = "classic";
+        string last = "m";
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Tags.Any(t => t == tag))
+                .Where(b => b.Tags.All(t => t != last)))
+            .Variable(tag)
+            .Variable(last);
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query($v0: String, $v1: String) { books(where: { tags: { some: { eq: $v0 }, all: { neq: $v1 } } }) { "
+            + Fields + " } }"));
+    }
+
+    /// <summary>The combined quantifiers travel in the filter's JSON the same way.</summary>
+    [Test]
+    public void Any_and_all_over_the_same_reviews_in_a_filter_kept_in_one_variable()
+    {
+        string critic = "Ursula";
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books", o => o.InlineFilter = false)
+                .Where(b => b.Reviews.Any(r => r.Reviewer == critic) && b.Reviews.All(r => r.Rating >= 3)))
+            .Variable(critic);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo(
+                """{"v0":{"reviews":{"some":{"reviewer":{"eq":"Ursula"}},"all":{"rating":{"gte":3}}}}}"""));
+        });
+    }
+
+    /// <summary>
+    /// A price range, with another condition written between its ends: both ends share the field's
+    /// object, and the variables are numbered in the order the filter is written.
+    /// </summary>
+    [Test]
+    public void A_search_within_a_price_range()
+    {
+        decimal low = 5m;
+        string title = "Dune";
+        decimal high = 20m;
+
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Price >= low && b.Title == title && b.Price <= high))
+            .Variable(low)
+            .Variable(title)
+            .Variable(high);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Document, Is.EqualTo(
+                "query($v0: Decimal, $v1: Decimal, $v2: String) { books(where: { price: { gte: $v0, lte: $v1 }, "
+                + "title: { eq: $v2 } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"v0":5,"v1":20,"v2":"Dune"}"""));
+        });
+    }
+
+    /// <summary>
+    /// Two <c>Any</c> over one collection are two separate elements, which only an explicit
+    /// <c>and:</c> list could say, so they are refused rather than merged into one.
+    /// </summary>
+    [Test]
+    public void Two_anys_over_the_same_reviews_are_refused()
+        => CompiledQueryAssert.Declines(
+            new CompiledQuery(GraphQLQueryable.For<Book>("books")
+                .Where(b => b.Reviews.Any(r => r.Rating == 5))
+                .Where(b => b.Reviews.Any(r => r.Reviewer == "Ursula"))),
+            says: "its predicate is outside the shape the compiler prints");
+
+    /// <summary>
     /// A negated <c>All</c> has no operation of its own in the dialect, so it is refused.
     /// </summary>
     [Test]
