@@ -415,6 +415,11 @@ that also means nothing independently checks the analyzer's view of a type any m
     the auto-registration went with it. `GraphQLJsonContextRegistry` stays, for one reason: a
     model's own `[JsonConverter]` is called with options, and those are its options.
 
+    `SendGraphQLQueryAsync` and its variables writer came back afterwards, as a fallback for
+    sending a document by hand. They only write the request — the writer tests each value's type
+    rather than asking a serializer for a contract, so it stays on the NativeAOT path — and the
+    reply is read with `ReadGraphQLReplyAsync` and a parser the caller supplies.
+
     Moving documents into files also surfaced two gaps in reading them that strings in attributes
     had hidden: a `#` comment inside a selection set was refused as though it were a fragment, and
     a block string was read as a run of ordinary strings. Both are read as GraphQL defines them now.
