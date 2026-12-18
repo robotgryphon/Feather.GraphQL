@@ -417,8 +417,10 @@ that also means nothing independently checks the analyzer's view of a type any m
 
     `SendGraphQLQueryAsync` and its variables writer came back afterwards, as a fallback for
     sending a document by hand. They only write the request — the writer tests each value's type
-    rather than asking a serializer for a contract, so it stays on the NativeAOT path — and the
-    reply is read with `ReadGraphQLReplyAsync` and a parser the caller supplies.
+    rather than asking a serializer for a contract, so it stays on the NativeAOT path. So did
+    `ReadGraphQLAsync`, without the registry: the caller passes the `JsonTypeInfo<T>` that `data`
+    is read through, or takes `data` as a raw `JsonElement`. Either throws `GraphQLHttpException`
+    with the reply's errors.
 
     Moving documents into files also surfaced two gaps in reading them that strings in attributes
     had hidden: a `#` comment inside a selection set was refused as though it were a fragment, and
