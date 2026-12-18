@@ -58,9 +58,11 @@ consolidation looks free.
 ## Feather.GraphQL.Http
 
 > **Superseded by Phase 11 of `one-compiled-linq-path.md`.** `SendGraphQLQueryAsync`,
-> `ReadGraphQLAsync<T>` and the variables writer were removed with the runtime string path; what
-> is public now is `PostGraphQLBodyAsync`, `ReadGraphQLReplyAsync` and `GraphQLHttpException`. The
-> table below is the audit as it was.
+> `ReadGraphQLAsync<T>` and the variables writer were removed with the runtime string path and
+> later restored as a fallback for sending a document by hand — `ReadGraphQLAsync<T>` now takes
+> the `JsonTypeInfo<T>` to read through, or reads raw JSON without one. What is public now is
+> those, `PostGraphQLBodyAsync`, `ReadGraphQLReplyAsync` and `GraphQLHttpException`. The table
+> below is the audit as it was.
 
 One extension class for the whole transport — sending a precompiled query string and reading the
 reply — plus the HTTP form of a failure. The error model and the base exception live in
