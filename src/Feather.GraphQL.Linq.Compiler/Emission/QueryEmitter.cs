@@ -155,15 +155,21 @@ internal static class QueryEmitter
         foreach (var terminal in terminals)
         {
             var variant = variants[terminal.First().Kind];
+            List<string> sites = [.. terminal.Select(p => p.TerminalSite)];
 
-            Terminal(builder, source, variant, call, terminal.First(), [.. terminal.Select(p => p.TerminalSite)], index);
+            if (terminal.First().Sends)
+                Terminal(builder, source, variant, call, terminal.First(), sites, index);
+            else
+                Printed(builder, source, variant, terminal.First(), sites, index);
         }
 
         builder.Append("    }\n\n");
 
         Holder(builder, source, call);
 
-        foreach (var variant in terminals.Select(group => variants[group.First().Kind]).Distinct())
+        // A reply is read only under a terminal that sends: the document alone reads nothing.
+        foreach (var variant in terminals.Where(group => group.First().Sends)
+                     .Select(group => variants[group.First().Kind]).Distinct())
         {
             string prefix = Prefix(source, variant);
 
@@ -357,6 +363,27 @@ internal static class QueryEmitter
 
         builder.Append("            return ").Append(result).Append(";\n")
             .Append("        }\n\n");
+    }
+
+    /// <summary>
+    /// The replacement for <c>ToGraphQLQuery</c>: the document the compiler printed, as a constant.
+    /// </summary>
+    /// <remarks>
+    /// The same document the sequence's request carries, byte for byte, because it is the same
+    /// variant's. Nothing is written and nothing is sent, so the call's arguments are not read —
+    /// a value the chain was handed is <c>$vN</c> in the document, and stays one.
+    /// </remarks>
+    private static void Printed(
+        StringBuilder builder, QueryMethod source, Variant variant, CallPair pair, List<string> sites, int index)
+    {
+        foreach (string site in sites)
+            builder.Append("        ").Append(site).Append('\n');
+
+        builder.Append("        public static ").Append(pair.Returns).Append(' ')
+            .Append(pair.Terminal).Append(index)
+            .Append("(this global::System.Linq.IQueryable<").Append(source.Element).Append("> __source")
+            .Append(pair.Parameters.Length > 0 ? ", " : "").Append(pair.Parameters).Append(")\n")
+            .Append("            => ").Append(BodyPlan.Literal(variant.Document)).Append(";\n\n");
     }
 
     /// <summary>

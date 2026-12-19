@@ -52,6 +52,12 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
     private const string Queryable = "global::System.Linq.IQueryable<T>";
     private const string AsyncExtensions = "Feather.GraphQL.Linq.Query.GraphQLAsyncQueryableExtensions";
 
+    /// <summary>Where <c>ToGraphQLQuery</c> is declared, apart from the terminals that send.</summary>
+    internal const string QueryStringExtensions = "Feather.GraphQL.Linq.Query.GraphQLQueryStringExtensions";
+
+    /// <summary>The terminal that sends nothing, and answers with the document instead.</summary>
+    internal const string QueryString = "ToGraphQLQuery";
+
     /// <summary>Every terminal a caller can apply, and what each reduces the sequence to.</summary>
     private static readonly Dictionary<string, ResultKind> _terminals = new(StringComparer.Ordinal)
     {
@@ -66,7 +72,10 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         ["AnyAsync"] = ResultKind.Any,
         ["CountAsync"] = ResultKind.Count,
         ["LongCountAsync"] = ResultKind.LongCount,
-        ["ToPageAsync"] = ResultKind.Page
+        ["ToPageAsync"] = ResultKind.Page,
+
+        // The document every other terminal's sequence would send, handed back rather than sent.
+        [QueryString] = ResultKind.Sequence
     };
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -225,7 +234,7 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         var model = context.SemanticModel;
 
         if (model.GetSymbolInfo(terminal, token).Symbol is not IMethodSymbol reducer
-            || QueryChainReader.Outermost(reducer.ContainingType)?.ToDisplayString() != AsyncExtensions
+            || !IsTerminal(reducer)
             || !_terminals.TryGetValue(reducer.Name, out var kind)
             || terminal.ArgumentList.Arguments.Any(argument => argument.Expression is LambdaExpressionSyntax))
             return null;
@@ -264,8 +273,22 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             LocationInfo.From(access.Name.GetLocation()),
             reducer.ReturnType.ToDisplayString(_signature),
             string.Join(", ", parameters),
-            cancellation);
+            cancellation,
+            reducer.Name != QueryString);
     }
+
+    /// <summary>Whether a method is one of the terminals a compiled call can end in.</summary>
+    /// <remarks>
+    /// The async terminals, and <c>ToGraphQLQuery</c>, which is declared on its own because it
+    /// is the one that sends nothing.
+    /// </remarks>
+    internal static bool IsTerminal(IMethodSymbol method)
+        => QueryChainReader.Outermost(method.ContainingType)?.ToDisplayString() switch
+        {
+            AsyncExtensions => true,
+            QueryStringExtensions => method.Name == QueryString,
+            _ => false
+        };
 
     /// <summary>
     /// The third pass: plans each terminal a caller applied, reports what cannot be compiled, and
@@ -279,17 +302,23 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         if (sources.IsDefaultOrEmpty)
             return;
 
+        var called = pairs.Distinct()
+            .GroupBy(pair => pair.Key)
+            .ToDictionary(group => group.Key, group => group.ToList());
+
         foreach (var source in sources.Distinct())
         {
             if (source.Declined is { } declined)
                 Report(context, ChainDiagnostics.NotCompiled, declined.Where ?? source.Where, source.Name, declined.Reason);
-            else if (source.Unsent is { } unsent)
+            else if (source.Unsent is { } unsent && !OnlyPrinted(source))
                 Report(context, ChainDiagnostics.NotSent, unsent.Where ?? source.Where, source.Name, unsent.Reason);
         }
 
-        var called = pairs.Distinct()
-            .GroupBy(pair => pair.Key)
-            .ToDictionary(group => group.Key, group => group.ToList());
+        // A method whose every call only asks for its document needs nowhere to send it, so a type
+        // with no acceptor is not an error for it. One nobody calls is still told, since an
+        // acceptor is what every other terminal will need.
+        bool OnlyPrinted(QueryMethod source)
+            => called.TryGetValue(source.Key, out var calls) && calls.All(pair => !pair.Sends);
 
         var written = new List<QueryMethod>();
 
@@ -298,7 +327,7 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         // — and two queries from two files may import names that collide.
         int index = 0;
         foreach (var source in sources.Distinct()
-                     .Where(x => x.Tree is not null && x.Unsent is null && called.ContainsKey(x.Key))
+                     .Where(x => x.Tree is not null && called.ContainsKey(x.Key))
                      .OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             // Only the terminals a caller applied are planned, and one the chain cannot serve is
@@ -308,6 +337,10 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
 
             foreach (var pair in called[source.Key])
             {
+                // Sending with nowhere to send to was reported at the method.
+                if (pair.Sends && source.Unsent is not null)
+                    continue;
+
                 if (!variants.TryGetValue(pair.Kind, out var variant))
                     variants[pair.Kind] = variant = QueryPlanner.Plan(source.Tree!, pair.Kind);
 
@@ -328,7 +361,9 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
                 "GraphQLCompiledQuery" + index + ".g.cs",
                 SourceText.From(QueryEmitter.File(source, usable, variants, index), Encoding.UTF8));
 
-            written.Add(source);
+            if (usable.Any(pair => pair.Sends))
+                written.Add(source);
+
             index++;
         }
 

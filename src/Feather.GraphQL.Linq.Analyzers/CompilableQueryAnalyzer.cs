@@ -23,7 +23,6 @@ namespace Feather.GraphQL.Linq.Analyzers;
 public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
 {
     private const string Attribute = "Feather.GraphQL.GraphQLQueryAttribute";
-    private const string AsyncExtensions = "Feather.GraphQL.Linq.Query.GraphQLAsyncQueryableExtensions";
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         ImmutableArray.Create(ChainDiagnostics.NotIsolated, ChainDiagnostics.NotInvoked);
@@ -99,7 +98,7 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
         if (context.SemanticModel.GetSymbolInfo(next, context.CancellationToken).Symbol is not IMethodSymbol applied)
             return;
 
-        if (QueryChainReader.Outermost(applied.ContainingType)?.ToDisplayString() != AsyncExtensions)
+        if (!CompiledQueryGenerator.IsTerminal(applied))
         {
             Report(context, access.Name, method,
                 $"'{applied.Name}' is applied between the call and its terminal, and the query was "

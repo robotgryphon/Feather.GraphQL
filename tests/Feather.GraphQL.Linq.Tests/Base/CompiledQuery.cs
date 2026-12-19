@@ -42,6 +42,7 @@ internal sealed class CompiledQuery
     private readonly List<string> _members = [];
     private string _terminal = "ToArrayAsync(default)";
     private string _reply = """{"data":null}""";
+    private bool _accepts = true;
 
     private Generated? _generated;
     private Sent? _sent;
@@ -152,6 +153,16 @@ internal sealed class CompiledQuery
 
     public CompiledQuery ToPage() => Ending("ToPageAsync(default)");
 
+    public CompiledQuery ToGraphQLQuery() => Ending("ToGraphQLQuery()");
+
+    /// <summary>Places the chain in a type with no <c>[GraphQLQueryAcceptor]</c>.</summary>
+    public CompiledQuery WithoutAcceptor()
+    {
+        _accepts = false;
+
+        return Reset();
+    }
+
     /// <summary>
     /// Any other terminal, written as the call applied to the method's result — one the generator
     /// is expected to refuse, say.
@@ -222,6 +233,28 @@ internal sealed class CompiledQuery
     /// <summary>What the compiled call threw once it had sent, or null when it returned.</summary>
     public Exception? Failure => Send().Failure;
 
+    /// <summary>
+    /// What a terminal that sends nothing returned — <c>ToGraphQLQuery</c>'s document — asserting
+    /// on the way that nothing was sent.
+    /// </summary>
+    public string? Printed
+    {
+        get
+        {
+            var generated = Generate();
+
+            Assert.That(generated.Source, Is.Not.Null,
+                $"the chain was not compiled: {Declined ?? string.Join(", ", Diagnostics)}");
+
+            var acceptor = new StringAcceptor { Reply = _reply };
+            object? result = Run(generated, acceptor);
+
+            Assert.That(acceptor.Sent, Is.Null, "a terminal that only prints its document sent it");
+
+            return (string?)result;
+        }
+    }
+
     // ---- the work -----------------------------------------------------------------------------
 
     private CompiledQuery Add(string declaration, object? value)
@@ -269,8 +302,7 @@ internal sealed class CompiledQuery
 
             public static partial class Snippet
             {
-                [GraphQLQueryAcceptor]
-                private static StringAcceptor _acceptor = new();
+                {{(_accepts ? "[GraphQLQueryAcceptor]\n    private static StringAcceptor _acceptor = new();" : "")}}
 
                 {{string.Join("\n\n    ", _members)}}
 
@@ -280,7 +312,7 @@ internal sealed class CompiledQuery
 
                 public static object Invoke(StringAcceptor acceptor{{invoke}})
                 {
-                    _acceptor = acceptor;
+                    {{(_accepts ? "_acceptor = acceptor;" : "_ = acceptor;")}}
 
                     return Query({{arguments}}).{{_terminal}};
                 }
@@ -343,6 +375,41 @@ internal sealed class CompiledQuery
         Assert.That(generated.Source, Is.Not.Null,
             $"the chain was not compiled, so nothing was sent: {Declined ?? string.Join(", ", Diagnostics)}");
 
+        var acceptor = new StringAcceptor { Reply = _reply };
+
+        object? result = null;
+        Exception? failure = null;
+
+        try
+        {
+            var task = (Task)Run(generated, acceptor)!;
+            task.GetAwaiter().GetResult();
+            result = task.GetType().GetProperty("Result")?.GetValue(task);
+        }
+        catch (TargetInvocationException thrown) when (thrown.InnerException is { } inner)
+        {
+            failure = inner;
+        }
+        catch (Exception thrown)
+        {
+            failure = thrown;
+        }
+
+        Assert.That(acceptor.Sent, Is.Not.Null, $"the compiled call sent nothing: {failure}");
+
+        using var body = JsonDocument.Parse(acceptor.Sent!);
+
+        return _sent = new Sent(
+            acceptor.Sent!,
+            body.RootElement.GetProperty("query").GetString()!,
+            body.RootElement.TryGetProperty("variables", out var variables) ? variables.GetRawText() : null,
+            result,
+            failure);
+    }
+
+    /// <summary>Loads what was generated and calls the pair, handing it the acceptor to send to.</summary>
+    private object? Run(Generated generated, StringAcceptor acceptor)
+    {
         using var image = new MemoryStream();
         var emitted = generated.Compiled.Emit(image);
 
@@ -358,36 +425,7 @@ internal sealed class CompiledQuery
             var invoke = context.LoadFromStream(image).GetType("Snippet")!
                 .GetMethod("Invoke", BindingFlags.Public | BindingFlags.Static)!;
 
-            var acceptor = new StringAcceptor { Reply = _reply };
-
-            object? result = null;
-            Exception? failure = null;
-
-            try
-            {
-                var task = (Task)invoke.Invoke(null, [acceptor, .. _variables.Select(v => v.Value)])!;
-                task.GetAwaiter().GetResult();
-                result = task.GetType().GetProperty("Result")?.GetValue(task);
-            }
-            catch (TargetInvocationException thrown) when (thrown.InnerException is { } inner)
-            {
-                failure = inner;
-            }
-            catch (Exception thrown)
-            {
-                failure = thrown;
-            }
-
-            Assert.That(acceptor.Sent, Is.Not.Null, $"the compiled call sent nothing: {failure}");
-
-            using var body = JsonDocument.Parse(acceptor.Sent!);
-
-            return _sent = new Sent(
-                acceptor.Sent!,
-                body.RootElement.GetProperty("query").GetString()!,
-                body.RootElement.TryGetProperty("variables", out var variables) ? variables.GetRawText() : null,
-                result,
-                failure);
+            return invoke.Invoke(null, [acceptor, .. _variables.Select(v => v.Value)]);
         }
         finally
         {
