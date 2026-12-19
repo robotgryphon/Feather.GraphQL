@@ -188,7 +188,12 @@ internal sealed class BodyPlan
     /// encoded from the source file, so anything outside ASCII is written as the escape for its
     /// code unit rather than relied upon to survive the file's encoding.
     /// </remarks>
-    public static string Utf8(string text)
+    public static string Utf8(string text) => Literal(text) + "u8";
+
+    /// <summary>
+    /// A C# string literal holding the given text, escaped the way <see cref="Utf8"/> escapes it.
+    /// </summary>
+    public static string Literal(string text)
     {
         var builder = new StringBuilder("\"");
 
@@ -211,7 +216,7 @@ internal sealed class BodyPlan
             }
         }
 
-        return builder.Append("\"u8").ToString();
+        return builder.Append('"').ToString();
     }
 
     /// <summary>

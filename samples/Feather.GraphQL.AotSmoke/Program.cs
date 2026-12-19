@@ -44,6 +44,8 @@ internal static partial class Program
         int failures = 0;
 
         failures += Check("compiled chain", (await Countries().ToArrayAsync()).Length == 2);
+        failures += Check("printed document",
+            Countries().ToGraphQLQuery() == "query { countries { name continent { name } } }");
 
         Console.WriteLine(failures == 0 ? "AOT smoke: OK" : $"AOT smoke: {failures} FAILED");
 

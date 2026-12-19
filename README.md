@@ -77,6 +77,15 @@ One query, many terminals: `InContinent(code).FirstAsync()` asks for a page of o
 `InContinent(code).CountAsync()` for the connection's `totalCount`. Each is compiled where it is
 written.
 
+To see the document without sending it, end the call with `ToGraphQLQuery()`. It is replaced by
+the document `ToArrayAsync` would post, as a constant, and sends nothing — so a type that only
+prints its queries needs no acceptor. A value the method is handed stays `$vN` in the document:
+
+```csharp
+string document = InContinent(code).ToGraphQLQuery();
+// query($v0: String) { countries(filter: { continent: { eq: $v0 } }) { name continent { name } } }
+```
+
 ### Where a query is sent
 
 The compiler writes a query's request and its reader, but not how it is sent. It hands both to the
