@@ -371,7 +371,7 @@ internal static class QueryEmitter
     /// <remarks>
     /// The same document the sequence's request carries, byte for byte, because it is the same
     /// variant's. Nothing is written and nothing is sent, so the call's arguments are not read —
-    /// a value the chain was handed is <c>$vN</c> in the document, and stays one.
+    /// a value the chain was handed is a variable in the document, named after its parameter.
     /// </remarks>
     private static void Printed(
         StringBuilder builder, QueryMethod source, Variant variant, CallPair pair, List<string> sites, int index)

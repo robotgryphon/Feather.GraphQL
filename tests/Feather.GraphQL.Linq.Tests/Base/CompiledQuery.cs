@@ -30,8 +30,8 @@ namespace Feather.GraphQL.Linq.Tests.Base;
 /// var query = new CompiledQuery(GraphQLQueryable.For&lt;Country&gt;("countries").Where(c => c.Name == name))
 ///     .Variable(name);
 ///
-/// Assert.That(query.Document, Is.EqualTo("query($v0: String) { countries(where: { name: { eq: $v0 } }) { name code } }"));
-/// Assert.That(query.Variables, Is.EqualTo("""{"v0":"Canada"}"""));
+/// Assert.That(query.Document, Is.EqualTo("query($name: String) { countries(where: { name: { eq: $name } }) { name code } }"));
+/// Assert.That(query.Variables, Is.EqualTo("""{"name":"Canada"}"""));
 /// </code>
 /// </remarks>
 internal sealed class CompiledQuery

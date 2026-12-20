@@ -28,9 +28,9 @@ public class BrowsingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: [BookSortInput!]) { books(order: $v0) { title author { name } price } }"));
+                "query($order: [BookSortInput!]) { books(order: $order) { title author { name } price } }"));
             Assert.That(query.Variables, Is.EqualTo(
-                """{"v0":[{"author":{"name":"ASC"}},{"published":"DESC"}]}"""));
+                """{"order":[{"author":{"name":"ASC"}},{"published":"DESC"}]}"""));
         });
     }
 
@@ -56,9 +56,9 @@ public class BrowsingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: [BookSortInput!], $v1: Int, $v2: Int) "
-                + "{ books(order: $v0, take: $v1, skip: $v2) { items { title author { name } price } } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":[{"title":"ASC"}],"v1":20,"v2":40}"""));
+                "query($order: [BookSortInput!], $size: Int, $skip: Int) "
+                + "{ books(order: $order, take: $size, skip: $skip) { items { title author { name } price } } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"order":[{"title":"ASC"}],"size":20,"skip":40}"""));
             Assert.That(query.Result, Is.EqualTo(new[] { new BookCard("Emma", "Jane Austen", 7.5m) }));
         });
     }
@@ -89,8 +89,8 @@ public class BrowsingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String) { books(first: 2, after: $v0) { nodes { title author { name } price } " + PageInfo + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":null}"""));
+                "query($after: String) { books(first: 2, after: $after) { nodes { title author { name } price } " + PageInfo + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"after":null}"""));
             Assert.That(page.Items.Select(b => b.Title), Is.EqualTo(new[] { "Dune", "Emma" }));
             Assert.That(page.EndCursor, Is.EqualTo("b"));
             Assert.That(page.HasNextPage, Is.True);
@@ -109,15 +109,15 @@ public class BrowsingTests
             .EndCursor(after)
             .ToPage();
 
-        Assert.That(query.Variables, Is.EqualTo("""{"v0":"b"}"""));
+        Assert.That(query.Variables, Is.EqualTo("""{"after":"b"}"""));
     }
 
     /// <summary>
     /// Scrolling both ways from one method: whichever cursor arrives decides the direction, and
     /// the size goes to <c>first</c> or <c>last</c> to match.
     /// </summary>
-    [TestCase("b", null, """{"v0":10,"v1":null,"v2":"b","v3":null}""", TestName = "Scrolling forward")]
-    [TestCase(null, "a", """{"v0":null,"v1":10,"v2":null,"v3":"a"}""", TestName = "Scrolling back")]
+    [TestCase("b", null, """{"first":10,"last":null,"after":"b","before":null}""", TestName = "Scrolling forward")]
+    [TestCase(null, "a", """{"first":null,"last":10,"after":null,"before":"a"}""", TestName = "Scrolling back")]
     public void Scrolling_in_either_direction(string? after, string? before, string variables)
     {
         int size = 10;

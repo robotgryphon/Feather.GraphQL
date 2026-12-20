@@ -264,14 +264,60 @@ internal static class QueryPlanner
 
         var variables = new List<(string Name, string Type)>();
         var arguments = new List<(string Name, string Value)>();
+        var reused = new Dictionary<(string Binding, string Type), string>();
 
-        // A variable nothing else names: declared, and referred to wherever it is wanted.
+        // A variable is named after what it carries, so the document reads as the method does:
+        // the parameter it is handed, or the argument it fills when no parameter stands for it.
         string Declare(string type, Bound bound, int hole = -1)
         {
-            string name = "v" + variables.Count;
+            // One parameter compared twice is one value, and one variable says so.
+            if (bound == Bound.FilterValue && filter!.Holes[hole].Each is null
+                && reused.TryGetValue((filter.Holes[hole].Binding, type), out string? same))
+                return same;
+
+            string name = Unique(VariableName(Preferred(bound, hole)) ?? VariableName(Fallback(bound)) ?? "value");
+
             variables.Add((name, type));
             bindings.Add(new Binding(bound, name, hole));
+
+            if (bound == Bound.FilterValue && filter!.Holes[hole].Each is null)
+                reused[(filter.Holes[hole].Binding, type)] = name;
+
             return name;
+        }
+
+        string? Preferred(Bound bound, int hole) => bound switch
+        {
+            Bound.FilterValue => filter!.Holes[hole].Name,
+            Bound.Take => (page.Take as Parameter)?.Name,
+            Bound.Skip => (page.Skip as Parameter)?.Name,
+            Bound.After => page.After,
+            Bound.Before => page.Before,
+            _ => null
+        };
+
+        string Fallback(Bound bound) => bound switch
+        {
+            Bound.Filter or Bound.FilterValue => names.Filter,
+            Bound.Order => names.Order,
+            Bound.Take => options.Paging == Paging.Cursor ? names.First : names.Take,
+            Bound.Skip => names.Skip,
+            Bound.After => names.After,
+            Bound.Before => names.Before,
+            Bound.TakeForward => names.First,
+            _ => names.Last
+        };
+
+        // Two values from one name — a parameter read twice in different ways, or a parameter
+        // sharing an argument's name — are told apart by a number, from the second on.
+        string Unique(string name)
+        {
+            string candidate = name;
+
+            for (int n = 2; variables.Exists(v => v.Name == candidate); n++)
+                candidate = name + n.ToString(CultureInfo.InvariantCulture);
+
+            return candidate;
         }
 
         void Bind(string argument, string type, Bound bound)
@@ -367,6 +413,34 @@ internal static class QueryPlanner
         }
 
         return builder.Append(" { ").Append(selection).Append(" } }").ToString();
+    }
+
+    /// <summary>
+    /// A C# name as a GraphQL variable may spell it, or null when nothing of it survives.
+    /// </summary>
+    /// <remarks>
+    /// GraphQL names are ASCII letters, digits and underscores, and do not start with a digit; C#
+    /// allows more, and a verbatim <c>@</c> besides. Names starting <c>__</c> are reserved.
+    /// </remarks>
+    private static string? VariableName(string? name)
+    {
+        if (name is null)
+            return null;
+
+        var builder = new StringBuilder();
+
+        foreach (char c in name)
+        {
+            if (c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_')
+                builder.Append(c);
+        }
+
+        string spelled = builder.ToString().TrimStart('_');
+
+        if (spelled.Length == 0)
+            return null;
+
+        return char.IsDigit(spelled[0]) ? "_" + spelled : spelled;
     }
 
     /// <summary>What to ask for, wrapped in whatever the server pages with.</summary>

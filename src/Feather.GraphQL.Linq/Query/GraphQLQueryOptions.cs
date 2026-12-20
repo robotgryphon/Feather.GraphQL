@@ -43,9 +43,9 @@ public class GraphQLQueryOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// On by default, which produces <c>where: { name: { eq: $v0 } }</c> with one variable per
+    /// On by default, which produces <c>where: { name: { eq: $name } }</c> with one variable per
     /// value compared against. A server sees the predicate it is being asked for, which is what a
-    /// cost or complexity analyser needs — passed whole as <c>where: $v0</c> the filter is an
+    /// cost or complexity analyser needs — passed whole as <c>where: $where</c> the filter is an
     /// opaque input object, and an analyser that cannot see inside it has to assume the worst.
     /// </para>
     /// <para>

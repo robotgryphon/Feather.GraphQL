@@ -409,7 +409,7 @@ internal static class FilterTokenizer
     /// <para>
     /// The dialect writes a filter as one object, so two conditions on one field are one member
     /// holding both operations — <c>reviews: { some: { … }, all: { … } }</c>, or
-    /// <c>price: { gte: $v0, lte: $v1 }</c> — and that is only possible while the operations
+    /// <c>price: { gte: $low, lte: $high }</c> — and that is only possible while the operations
     /// differ. Two of the same operation would be two members of the same name, which is where the
     /// only way out is an explicit <c>and:</c> array, and this declines rather than reproduces that.
     /// </para>

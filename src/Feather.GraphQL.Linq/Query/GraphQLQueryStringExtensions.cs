@@ -13,8 +13,9 @@ namespace Feather.GraphQL.Linq.Query;
 /// declaring type needs no <c>[GraphQLQueryAcceptor]</c> for it.
 /// </para>
 /// <para>
-/// A value the method is handed is not written into the document: it is <c>$vN</c> there, declared
-/// at the top, exactly as on the wire. The values are the caller's to supply alongside.
+/// A value the method is handed is not written into the document: it is a variable there, named
+/// after its parameter and declared at the top, exactly as on the wire. The values are the
+/// caller's to supply alongside, under those names.
 /// </para>
 /// </remarks>
 [PublicAPI]

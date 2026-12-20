@@ -33,7 +33,7 @@ public class PrintingTests
         {
             Assert.That(printed.Printed, Is.EqualTo(sent.Document));
             Assert.That(printed.Printed, Is.EqualTo(
-                "query($v0: [BookSortInput!]) { books(where: { genre: { eq: \"poetry\" } }, order: $v0) "
+                "query($order: [BookSortInput!]) { books(where: { genre: { eq: \"poetry\" } }, order: $order) "
                 + "{ title author { name } price } }"));
             Assert.That(printed.Diagnostics, Is.Empty);
         });
@@ -52,7 +52,7 @@ public class PrintingTests
             .Variable(title)
             .ToGraphQLQuery();
 
-        Assert.That(query.Printed, Does.StartWith("query($v0: String) { books(where: { title: { eq: $v0 } })"));
+        Assert.That(query.Printed, Does.StartWith("query($title: String) { books(where: { title: { eq: $title } })"));
     }
 
     /// <summary>

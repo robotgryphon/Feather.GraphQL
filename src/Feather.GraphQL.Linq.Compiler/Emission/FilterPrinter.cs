@@ -6,6 +6,7 @@ namespace Feather.GraphQL.Linq.Compiler.Emission;
 
 /// <summary>One value the filter waits for, and how it is written.</summary>
 /// <param name="Binding">The parameter the value is read from where the call is.</param>
+/// <param name="Name">The parameter itself, which the value's variable is named after.</param>
 /// <param name="Scalar">
 /// What the value is called in the schema, for declaring a variable of its own; null when that
 /// would be guessing.
@@ -14,7 +15,7 @@ namespace Feather.GraphQL.Linq.Compiler.Emission;
 /// Set when the value is a sequence written one element at a time, each wrapped in a filter of
 /// its own; null for a value written whole.
 /// </param>
-internal sealed record FilterHole(string Binding, string? Scalar = null, FilterRepeat? Each = null);
+internal sealed record FilterHole(string Binding, string Name, string? Scalar = null, FilterRepeat? Each = null);
 
 /// <summary>A sequence whose elements are each written inside a wrapper, as a JSON array.</summary>
 /// <param name="Prefix">The JSON before each element.</param>
@@ -131,12 +132,13 @@ internal static class FilterPrinter
 
                 case FilterCompare { Value: Parameter parameter } compare:
                     clauses.Add(new Clause(compare.Path, compare.Operation, null, new FilterHole(
-                        compare.Enum is { } naming ? EnumSwitch(naming, parameter.Name) : parameter.Name, parameter.Scalar)));
+                        compare.Enum is { } naming ? EnumSwitch(naming, parameter.Name) : parameter.Name, parameter.Name,
+                        parameter.Scalar)));
                     break;
 
                 case FilterIn @in:
                     clauses.Add(new Clause(@in.Path, "in", null,
-                        new FilterHole(@in.Values.Name, @in.Scalar, new FilterRepeat("", "", OfFilters: false, @in.Enum))));
+                        new FilterHole(@in.Values.Name, @in.Values.Name, @in.Scalar, new FilterRepeat("", "", OfFilters: false, @in.Enum))));
                     break;
 
                 // { "and": [{ "tags": { "some": { "eq": <value> } } }, …] }, one per value: the
@@ -154,7 +156,7 @@ internal static class FilterPrinter
                     prefix.Append("{\"some\":{\"eq\":");
 
                     clauses.Add(new Clause(["and"], "", null, new FilterHole(
-                        superset.Values.Name, null, new FilterRepeat(prefix.ToString(), new string('}', superset.Path.Count + 2)))));
+                        superset.Values.Name, superset.Values.Name, null, new FilterRepeat(prefix.ToString(), new string('}', superset.Path.Count + 2)))));
                     break;
                 }
 

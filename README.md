@@ -66,8 +66,8 @@ The call and the terminal are replaced together, so the chain never runs. What g
 fixed when you build:
 
 ```json
-{"query":"query($v0: String) { countries(filter: { continent: { eq: $v0 } }) { name continent { name } } }",
- "variables":{"v0":"EU"}}
+{"query":"query($code: String) { countries(filter: { continent: { eq: $code } }) { name continent { name } } }",
+ "variables":{"code":"EU"}}
 ```
 
 The predicate is in the document, not hidden inside a variable — see
@@ -79,11 +79,11 @@ written.
 
 To see the document without sending it, end the call with `ToGraphQLQuery()`. It is replaced by
 the document `ToArrayAsync` would post, as a constant, and sends nothing — so a type that only
-prints its queries needs no acceptor. A value the method is handed stays `$vN` in the document:
+prints its queries needs no acceptor. A value the method is handed stays a variable in the document, named after its parameter:
 
 ```csharp
 string document = InContinent(code).ToGraphQLQuery();
-// query($v0: String) { countries(filter: { continent: { eq: $v0 } }) { name continent { name } } }
+// query($code: String) { countries(filter: { continent: { eq: $code } }) { name continent { name } } }
 ```
 
 ### Where a query is sent
@@ -158,8 +158,8 @@ What the generator emits for the query above, roughly:
 ```csharp
 using var body = PooledBody.Rent(128);
 
-body.WriteRaw("{\"query\":\"query($v0: String) { countries(filter: { continent: { eq: $v0 } }) "
-            + "{ name continent { name } } }\",\"variables\":{\"v0\":"u8);
+body.WriteRaw("{\"query\":\"query($code: String) { countries(filter: { continent: { eq: $code } }) "
+            + "{ name continent { name } } }\",\"variables\":{\"code\":"u8);
 body.Write(code);
 body.WriteRaw("}}"u8);
 ```
@@ -169,18 +169,23 @@ The document is never escaped at run time, because it was escaped once when you 
 ### Why the filter is in the document
 
 The predicate is written out where the server can read it, with a variable for each value it
-compares against — not handed over whole as `filter: $v0`. Both ask for the same rows, but only
+compares against — not handed over whole as `filter: $filter`. Both ask for the same rows, but only
 one of them says so in the document: a cost or complexity analyser runs over the query before any
 variable is coerced, so an opaque input object is one it has to assume the worst of. Written out,
 the shape is the query's and only the values are late.
 
 A value the compiler already knows is not a variable at all. `Where(b => b.Genre == "poetry")` is
 `genre: { eq: "poetry" }` in the document, `b.InPrint` is `inPrint: { eq: true }`, and a `const`
-is written as its value; only what the method was handed — `b.Title == title` — becomes `$vN`. A
+is written as its value; only what the method was handed — `b.Title == title` — becomes `$title`. A
 page size follows the same rule: `FirstOrDefaultAsync()` is `take: 1`, `Take(10)` is `take: 10`,
-and only `Take(size)` is `take: $vN`. A value known at build time gains nothing from being late,
+and only `Take(size)` is `take: $size`. A value known at build time gains nothing from being late,
 and costs the analyser part of the question. Each call site still prints one document, whatever
 its caller passes.
+
+A variable is named after the parameter it carries, so `b.Title == title` declares `$title`, and
+the `variables` object uses the same names. One parameter compared in two places is one variable.
+A variable no parameter stands for is named after the argument it fills — `$order`, `$where`,
+`$first` — and a name wanted twice is numbered from the second: `$order2`.
 
 The cost is that a variable in a document has to declare its type, and what the schema calls a
 comparison's value is inferred from the CLR type against HotChocolate's defaults — `string` is
@@ -204,12 +209,12 @@ caller applies to the call. Everything between is from this table; anything else
 
 | Method                           | Effect on the document                                           | Notes                                                                                                       |
 | -------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Where(p => …)`                  | `where: $vN`, a filter input built from the element's own fields | Conjunctions of comparisons on member paths. A `bool` member alone is `eq: true`, negated `eq: false`.      |
-| `Where("arg", (TFilter f) => …)` | `arg: $vN`, a filter input of **your** shape                     | For when the schema's filter type is not the element's. The argument name is yours.                         |
-| `OrderBy` / `OrderByDescending`  | `order: $vN` — `[{"field":"ASC"}]`                               | Keys and directions are known at build time, so the whole argument is a **constant**, not a variable value. |
+| `Where(p => …)`                  | `where: …`, a filter input built  from the element's own fields | Conjunctions of comparisons on member paths. A `bool` member alone is `eq: true`, negated `eq: false`.      |
+| `Where("arg", (TFilter f) => …)` | `arg: …`, a filter input of **your** shape                        | For when the schema's filter type is not the element's. The argument name is yours.                         |
+| `OrderBy` / `OrderByDescending`  | `order: $order` — `[{"field":"ASC"}]`                            | Keys and directions are known at build time, so the whole argument is a **constant**, not a variable value. |
 | `ThenBy` / `ThenByDescending`    | appends to the same array                                        | Order of keys is the order you wrote them.                                                                  |
 | `Select(c => …)`                 | **becomes the selection set**                                    | Only the fields you project are requested. The last `Select` wins.                                          |
-| `Take(n)`                        | `take: n`, or `first: n` under cursor paging                     | A literal or a `const` is written into the document; only a value the method was handed binds `$vN`.        |
+| `Take(n)`                        | `take: n`, or `first: n` under cursor paging                     | A literal or a `const` is written into the document; only a value the method was handed binds a variable.   |
 | `Skip(n)`                        | `skip: n`                                                        | Same rule. Not available under cursor paging — there is no offset to skip to.                               |
 
 ### Ending the chain
