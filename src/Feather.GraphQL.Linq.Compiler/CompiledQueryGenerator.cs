@@ -133,8 +133,6 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             => new(key, method.Name, where, decline, null, "", "", EquatableArray<string>.Empty, "", false,
                 method.IsStatic, "", "", EquatableArray<Argument>.Empty, "", null);
 
-        QueryMethod Refused(Refusal? refusal, string otherwise) => Declined(Decline.From(refusal, otherwise));
-
         if (method.IsGenericMethod || method.PartialImplementationPart is not null)
             return Declined(new Decline("a compiled query is a plain method, with the chain as its body", null));
 
@@ -154,20 +152,11 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
         if (Chain(declaration) is not { } body)
             return Declined(new Decline("its body is more than the chain it stands for", null));
 
-        // One entry point, so there is one chain and no question which one the method is about.
-        var entries = declaration.DescendantNodes().OfType<InvocationExpressionSyntax>()
-            .Where(call => model.GetSymbolInfo(call, token).Symbol is IMethodSymbol origin
-                && EntryPoints.IsEntryPoint(origin))
-            .ToList();
-
-        if (entries.Count != 1
-            || model.GetSymbolInfo(entries[0], token).Symbol is not IMethodSymbol entryPoint)
-            return Declined(new Decline("its body does not hold exactly one query", null));
-
         var unread = new Refusals();
+        var layers = new List<ChainLayer>();
 
-        if (QueryChainReader.ReadSource(entries[0], entryPoint, body, model, token, unread) is not { } facts)
-            return Refused(unread.First, "its chain could not be read as one query that is the whole of its body");
+        if (Read(method, declaration, body, model, null, layers, token, unread, out var unreadable) is not { } facts)
+            return Declined(unreadable!);
 
         // The operation names inside a filter are the dialect's, and the ones written here are
         // the default provider's.
@@ -178,7 +167,7 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             return Declined(new Decline("its ordering is not a key selector written at the call", null));
 
         // Pass one: every value resolved.
-        if (ChainFolder.Fold(facts, method, model, token, out var unfolded) is not { } folded)
+        if (ChainFolder.Fold(facts, new ChainLayers(layers), token, out var unfolded) is not { } folded)
             return Declined(unfolded!);
 
         // Pass two: the query's standard form.
@@ -217,8 +206,183 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             returned.TypeArguments[0].ToDisplayString(_signature),
             string.Join(", ", parameters),
             EquatableArray.From(arguments),
-            Usings(declaration, method),
+            string.Join("\n", layers
+                .SelectMany(layer => Usings((MethodDeclarationSyntax)layer.Declaration, layer.Method).Split('\n'))
+                .Where(line => line.Length > 0)
+                .Distinct()
+                .OrderBy(line => line, StringComparer.Ordinal)),
             tree);
+    }
+
+    /// <summary>How many query methods deep a chain may build on others before this gives up.</summary>
+    private const int MaximumLayers = 8;
+
+    /// <summary>
+    /// Reads a method's chain — and, when it starts from a call to another query method, that
+    /// method's chain beneath it — or says why it cannot be read.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A chain starts either at <c>GraphQLQueryable.For</c> or at a call to another
+    /// <c>[GraphQLQuery]</c> method, which is a base to build on: its chain is read in its own
+    /// method, against its own file, and what this method adds is applied after it. The base is
+    /// never called — its body is read as the start of this one, and the compiled call is this
+    /// method's.
+    /// </para>
+    /// <para>
+    /// What the base is handed has to be something a document can say: a parameter of the method
+    /// calling it, which stays a variable named after that parameter, or a constant, which is
+    /// written in. Each layer is added to <paramref name="layers"/>, the compiled method first.
+    /// </para>
+    /// </remarks>
+    private static ChainFacts? Read(
+        IMethodSymbol method,
+        MethodDeclarationSyntax declaration,
+        ExpressionSyntax body,
+        SemanticModel model,
+        IReadOnlyDictionary<IParameterSymbol, Value>? handed,
+        List<ChainLayer> layers,
+        CancellationToken token,
+        Refusals unread,
+        out Decline? declined)
+    {
+        declined = null;
+        layers.Add(new ChainLayer(method, declaration, model, handed));
+
+        // One entry point, so there is one chain and no question which one the method is about.
+        var entries = declaration.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Where(call => model.GetSymbolInfo(call, token).Symbol is IMethodSymbol origin
+                && EntryPoints.IsEntryPoint(origin))
+            .ToList();
+
+        if (entries.Count == 1 && model.GetSymbolInfo(entries[0], token).Symbol is IMethodSymbol entryPoint)
+        {
+            if (QueryChainReader.ReadSource(entries[0], entryPoint, body, model, token, unread) is { } facts)
+                return facts;
+
+            declined = Decline.From(unread.First, "its chain could not be read as one query that is the whole of its body");
+            return null;
+        }
+
+        if (entries.Count > 1 || Base(body, model, token) is not { } call)
+        {
+            declined = new Decline("its body does not hold exactly one query", null);
+            return null;
+        }
+
+        var based = (IMethodSymbol)model.GetSymbolInfo(call, token).Symbol!;
+        string named = "'" + based.Name + "'";
+
+        if (layers.Count >= MaximumLayers
+            || layers.Any(layer => SymbolEqualityComparer.Default.Equals(layer.Method, based.OriginalDefinition)))
+        {
+            declined = new Decline("it builds on " + named + ", which builds back on it", LocationInfo.From(call.GetLocation()));
+            return null;
+        }
+
+        if (based.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) is not MethodDeclarationSyntax underneath
+            || Chain(underneath) is not { } beneath
+            || based.IsGenericMethod)
+        {
+            declined = new Decline(
+                "it builds on " + named + ", whose chain is not one this compilation can read — a query "
+                + "method can build only on another declared in the same project", LocationInfo.From(call.GetLocation()));
+            return null;
+        }
+
+        // What the base is handed, folded where it is handed — so a parameter of this method stays
+        // its variable, and one this method was itself handed is whatever that was.
+        var arguments = new Dictionary<IParameterSymbol, Value>(SymbolEqualityComparer.Default);
+        var here = new ChainLayers(layers);
+
+        if (model.GetOperation(call, token) is not Microsoft.CodeAnalysis.Operations.IInvocationOperation invocation)
+        {
+            declined = new Decline("its call to " + named + " could not be read", LocationInfo.From(call.GetLocation()));
+            return null;
+        }
+
+        foreach (var argument in invocation.Arguments)
+        {
+            if (argument.Parameter is not { } parameter)
+                continue;
+
+            var value = argument.ArgumentKind == Microsoft.CodeAnalysis.Operations.ArgumentKind.DefaultValue
+                ? (parameter.HasExplicitDefaultValue
+                    ? ChainFolder.Known(new Optional<object?>(parameter.ExplicitDefaultValue))
+                    : null)
+                : ChainFolder.Fold(argument.Value.Syntax as ExpressionSyntax, here, token);
+
+            if (value is null)
+            {
+                declined = new Decline(
+                    "it hands " + named + " a value for '" + parameter.Name + "' that is neither one of its own "
+                    + "parameters nor a constant, and only those can be written into the query",
+                    LocationInfo.From(argument.Syntax.GetLocation()));
+                return null;
+            }
+
+            arguments[parameter.OriginalDefinition] = value;
+        }
+
+        var beneathModel = underneath.SyntaxTree == model.SyntaxTree
+            ? model
+            : model.Compilation.GetSemanticModel(underneath.SyntaxTree);
+
+        if (Read(based.OriginalDefinition, underneath, beneath, beneathModel, arguments, layers, token, new Refusals(),
+                out _) is not { } start)
+        {
+            declined = new Decline(
+                "it builds on " + named + ", which cannot be compiled itself", LocationInfo.From(call.GetLocation()));
+            return null;
+        }
+
+        if (QueryChainReader.ReadOver(start, call, body, model, token, unread) is { } built)
+            return built;
+
+        declined = Decline.From(unread.First, "its chain could not be read as one query that is the whole of its body");
+        return null;
+    }
+
+    /// <summary>
+    /// The call to another query method a chain starts from, or null when it does not start from one.
+    /// </summary>
+    /// <remarks>
+    /// The innermost call of the chain, reached through the operators applied to it. It is named
+    /// bare, or through <c>this</c>, <c>base</c> or its type: anything else would be a receiver
+    /// evaluated for nothing, since the base is read rather than called.
+    /// </remarks>
+    private static InvocationExpressionSyntax? Base(ExpressionSyntax body, SemanticModel model, CancellationToken token)
+    {
+        var current = body;
+
+        while (true)
+        {
+            switch (current)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    current = parenthesized.Expression;
+                    continue;
+
+                case InvocationExpressionSyntax call
+                    when model.GetSymbolInfo(call, token).Symbol is IMethodSymbol called
+                         && called.GetAttributes().Any(x => x.AttributeClass?.ToDisplayString() == Attribute):
+                    return call.Expression switch
+                    {
+                        IdentifierNameSyntax => call,
+                        MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or BaseExpressionSyntax } => call,
+                        MemberAccessExpressionSyntax access
+                            when model.GetSymbolInfo(access.Expression, token).Symbol is INamedTypeSymbol => call,
+                        _ => null
+                    };
+
+                case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax access }:
+                    current = access.Expression;
+                    continue;
+
+                default:
+                    return null;
+            }
+        }
     }
 
     /// <summary>A terminal applied straight to a call of an attributed method, or null when this is not one.</summary>

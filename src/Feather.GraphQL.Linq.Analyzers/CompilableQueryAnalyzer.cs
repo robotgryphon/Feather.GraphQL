@@ -80,6 +80,11 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
         if (node.Ancestors().OfType<InvocationExpressionSyntax>().Any(IsNameOf))
             return;
 
+        // Called in the body of another compiled chain, it is the base that chain builds on: read
+        // as the start of that chain rather than run, and the generator says if it cannot be.
+        if (Compiled(node, context))
+            return;
+
         if (node.Parent is not InvocationExpressionSyntax call || call.Expression != node)
         {
             Report(context, node, method, "it is used here as a value rather than called");
@@ -102,7 +107,8 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
         {
             Report(context, access.Name, method,
                 $"'{applied.Name}' is applied between the call and its terminal, and the query was "
-                + "compiled without it — put it in the method's chain");
+                + "compiled without it — put it in the method's chain, or in a [GraphQLQuery] method "
+                + "that builds on this one");
             return;
         }
 

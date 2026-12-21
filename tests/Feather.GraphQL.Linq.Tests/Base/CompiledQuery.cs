@@ -81,6 +81,13 @@ internal sealed class CompiledQuery
         return new CompiledQuery(body, typeof(T));
     }
 
+    /// <summary>
+    /// A chain given as source text, for one that starts from somewhere a test cannot write as C#
+    /// of its own — a call to another query method, declared with <see cref="Declare"/>.
+    /// </summary>
+    /// <param name="chain">The method's body: the chain, with no terminal.</param>
+    public static CompiledQuery Written<T>(string chain) => new(chain, typeof(T));
+
     // ---- setting up ---------------------------------------------------------------------------
 
     /// <summary>

@@ -37,6 +37,9 @@ internal static class FilterTokenizer
 
         foreach (var predicate in chain.Facts.Predicates)
         {
+            // Each predicate is read in the file it was written in, which may be a base method's.
+            model = chain.ModelFor(predicate);
+
             if (predicate.Body is not ExpressionSyntax body
                 || model.GetSymbolInfo(predicate, token).Symbol is not IMethodSymbol { Parameters.Length: 1 } lambda)
                 return null;

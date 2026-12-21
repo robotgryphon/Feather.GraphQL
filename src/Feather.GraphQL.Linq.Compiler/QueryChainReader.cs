@@ -239,7 +239,40 @@ internal static class QueryChainReader
         if (!ReadEntryArguments(entry, method, model, facts, token))
             return null;
 
-        ExpressionSyntax current = entry;
+        return Walk(entry, facts, body, model, token, refusals);
+    }
+
+    /// <summary>
+    /// Reads a chain that starts from a call to another query method, carrying on from what that
+    /// method's chain was read as, or null when any part of it is not certain.
+    /// </summary>
+    /// <remarks>
+    /// The base's chain is read in its own method, and what this adds is read here: <c>start</c>
+    /// is the call to the base, and every operator applied to it is applied to a copy of the
+    /// base's facts as though it had been written at the end of the base's own chain.
+    /// </remarks>
+    public static ChainFacts? ReadOver(
+        ChainFacts based,
+        InvocationExpressionSyntax start,
+        ExpressionSyntax body,
+        SemanticModel model,
+        CancellationToken token,
+        Refusals refusals)
+        => Walk(start, based.Copy(), body, model, token, refusals);
+
+    /// <summary>Applies every operator hanging off <paramref name="start"/>, which has to end at the body.</summary>
+    private static ChainFacts? Walk(
+        ExpressionSyntax start,
+        ChainFacts facts,
+        ExpressionSyntax body,
+        SemanticModel model,
+        CancellationToken token,
+        Refusals refusals)
+    {
+        ExpressionSyntax current = start;
+
+        while (current.Parent is ParenthesizedExpressionSyntax inner && inner != body)
+            current = inner;
 
         while (current.Parent is MemberAccessExpressionSyntax access
                && access.Expression == current
@@ -410,6 +443,12 @@ internal static class QueryChainReader
             // predicates and lowers it the same way, and what differs is only the type it is
             // written against — which neither the lowering nor this needs to know, since both
             // walk member paths off the lambda's own parameter.
+            if (Misplaced("Where", facts) is { } misplaced)
+            {
+                refusals.Note(Named(call), misplaced);
+                return Step.Decline;
+            }
+
             bool written = false;
 
             foreach (var argument in call.ArgumentList.Arguments)
@@ -450,6 +489,12 @@ internal static class QueryChainReader
 
         if (container != "System.Linq.Queryable")
             return Step.NotAnOperator;
+
+        if (Misplaced(op.Name, facts) is { } outOfPlace)
+        {
+            refusals.Note(Named(call), outOfPlace);
+            return Step.Decline;
+        }
 
         switch (op.Name)
         {
@@ -513,6 +558,38 @@ internal static class QueryChainReader
 
                 return Step.Decline;
         }
+    }
+
+    /// <summary>
+    /// Why an operator cannot follow what the chain already did, or null when it can.
+    /// </summary>
+    /// <remarks>
+    /// A document has one filter, one ordering and one page, and the server applies them in that
+    /// order whatever order the chain wrote them in. So a filter or an ordering after a page would
+    /// be sent as one before it — a different question, answered without a word — and one after a
+    /// projection would name the projection's members as though they were the element's fields.
+    /// Both are easy to write once a chain is built in layers, which is why they are said here.
+    /// </remarks>
+    private static string? Misplaced(string name, ChainFacts facts)
+    {
+        bool filters = name is "Where";
+        bool orders = name is "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending";
+
+        if ((filters || orders || name is "Select") && facts.Projection is not null)
+        {
+            return $"'{name}' is applied after the chain's Select, over what it produced rather than "
+                + "the queried type, and a document can only ask for the queried type's fields — put "
+                + "it before the Select";
+        }
+
+        if ((filters || orders) && facts.HasPaging)
+        {
+            return $"'{name}' is applied after the chain took a page, and the server filters and "
+                + "orders before it pages whatever order the chain wrote them in — put it before "
+                + "the Take or Skip";
+        }
+
+        return null;
     }
 
     /// <summary>The name of the operator being called, which is what a message is about.</summary>
