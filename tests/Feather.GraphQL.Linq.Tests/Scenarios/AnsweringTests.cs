@@ -29,7 +29,7 @@ public class AnsweringTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String) { books(where: { isbn: { eq: $v0 } }, take: 2) { " + Fields + " } }"));
+                "query($isbn: String) { books(where: { isbn: { eq: $isbn } }, take: 2) { " + Fields + " } }"));
             Assert.That(((Book)query.Result!).Title, Is.EqualTo("Dune"));
         });
     }
@@ -65,8 +65,8 @@ public class AnsweringTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String, $v1: [BookSortInput!]) "
-                + "{ books(where: { author: { name: { eq: $v0 } } }, order: $v1, take: 1) { title author { name } price } }"));
+                "query($author: String, $order: [BookSortInput!]) "
+                + "{ books(where: { author: { name: { eq: $author } } }, order: $order, take: 1) { title author { name } price } }"));
             Assert.That(query.Result, Is.EqualTo(new BookCard("Lavinia", "Ursula K. Le Guin", 12m)));
         });
     }
@@ -117,7 +117,7 @@ public class AnsweringTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String) { books(where: { genre: { eq: $v0 } }) { totalCount } }"));
+                "query($genre: String) { books(where: { genre: { eq: $genre } }) { totalCount } }"));
             Assert.That(query.Result, Is.EqualTo(42));
         });
     }

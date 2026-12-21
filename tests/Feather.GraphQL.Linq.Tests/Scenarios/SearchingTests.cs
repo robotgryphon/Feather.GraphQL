@@ -32,8 +32,8 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String, $v1: Decimal) { books(where: { title: { eq: $v0 }, price: { lte: $v1 } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":"Dune","v1":20}"""));
+                "query($title: String, $budget: Decimal) { books(where: { title: { eq: $title }, price: { lte: $budget } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"title":"Dune","budget":20}"""));
 
             var book = ((Book[])query.Result!).Single();
             Assert.That(book.Price, Is.EqualTo(9.99m));
@@ -55,8 +55,8 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: [String]) { books(where: { genre: { in: $v0 } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":["sf","fantasy"]}"""));
+                "query($genres: [String]) { books(where: { genre: { in: $genres } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"genres":["sf","fantasy"]}"""));
         });
     }
 
@@ -71,8 +71,8 @@ public class SearchingTests
             .Variable(country);
 
         Assert.That(query.Document, Is.EqualTo(
-            "query($v0: String) "
-            + "{ books(where: { author: { country: { eq: $v0 } }, inPrint: { eq: true } }) { " + Fields + " } }"));
+            "query($country: String) "
+            + "{ books(where: { author: { country: { eq: $country } }, inPrint: { eq: true } }) { " + Fields + " } }"));
     }
 
     /// <summary>
@@ -137,8 +137,8 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String) { books(search: { authorName: { eq: $v0 } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":"Frank Herbert"}"""));
+                "query($author: String) { books(search: { authorName: { eq: $author } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"author":"Frank Herbert"}"""));
         });
     }
 
@@ -158,8 +158,8 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":{"isbn":{"eq":"978-0441013593"}}}"""));
+                "query($where: BookFilterInput) { books(where: $where) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"where":{"isbn":{"eq":"978-0441013593"}}}"""));
         });
     }
 
@@ -200,9 +200,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String, $v1: Decimal) { books(where: { genre: { eq: \"sf\" }, "
-                + "author: { name: { eq: $v0 } }, pages: { gt: 300 }, price: { lte: $v1 } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":"Frank Herbert","v1":20}"""));
+                "query($author: String, $budget: Decimal) { books(where: { genre: { eq: \"sf\" }, "
+                + "author: { name: { eq: $author } }, pages: { gt: 300 }, price: { lte: $budget } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"author":"Frank Herbert","budget":20}"""));
         });
     }
 
@@ -253,9 +253,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
+                "query($where: BookFilterInput) { books(where: $where) { " + Fields + " } }"));
             Assert.That(query.Variables, Is.EqualTo(
-                """{"v0":{"isbn":{"eq":"978-0441013593"},"genre":{"eq":"sf"}}}"""));
+                """{"where":{"isbn":{"eq":"978-0441013593"},"genre":{"eq":"sf"}}}"""));
         });
     }
 
@@ -275,9 +275,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: Int) { books(where: { inPrint: { eq: true }, "
-                + "reviews: { some: { rating: { gte: $v0 }, reviewer: { neq: \"anonymous\" } } } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":4}"""));
+                "query($rating: Int) { books(where: { inPrint: { eq: true }, "
+                + "reviews: { some: { rating: { gte: $rating }, reviewer: { neq: \"anonymous\" } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"rating":4}"""));
         });
     }
 
@@ -321,9 +321,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String) { books(where: { tags: { some: { eq: $v0 } }, "
+                "query($tag: String) { books(where: { tags: { some: { eq: $tag } }, "
                 + "reviews: { all: { rating: { gte: 3 } } } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":"classic"}"""));
+            Assert.That(query.Variables, Is.EqualTo("""{"tag":"classic"}"""));
         });
     }
 
@@ -340,9 +340,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
+                "query($where: BookFilterInput) { books(where: $where) { " + Fields + " } }"));
             Assert.That(query.Variables, Is.EqualTo(
-                """{"v0":{"reviews":{"some":{"reviewer":{"eq":"Ursula"}}}}}"""));
+                """{"where":{"reviews":{"some":{"reviewer":{"eq":"Ursula"}}}}}"""));
         });
     }
 
@@ -381,8 +381,8 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: [String]) { books(where: { reviews: { some: { reviewer: { in: $v0 } } } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":["Ursula","Gene"]}"""));
+                "query($critics: [String]) { books(where: { reviews: { some: { reviewer: { in: $critics } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"critics":["Ursula","Gene"]}"""));
         });
     }
 
@@ -403,8 +403,8 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: [ReviewSource]) { books(where: { reviews: { all: { source: { in: $v0 } } } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":["VERIFIED_PURCHASE","STAFF_PICK"]}"""));
+                "query($trusted: [ReviewSource]) { books(where: { reviews: { all: { source: { in: $trusted } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"trusted":["VERIFIED_PURCHASE","STAFF_PICK"]}"""));
         });
     }
 
@@ -423,9 +423,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: [ReviewSource], $v1: [String]) "
-                + "{ books(where: { reviews: { some: { source: { in: $v0 }, reviewer: { in: $v1 } } } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":["CUSTOMER"],"v1":["Gene"]}"""));
+                "query($sources: [ReviewSource], $critics: [String]) "
+                + "{ books(where: { reviews: { some: { source: { in: $sources }, reviewer: { in: $critics } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"sources":["CUSTOMER"],"critics":["Gene"]}"""));
         });
     }
 
@@ -455,8 +455,8 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: ReviewSource) { books(where: { reviews: { some: { source: { neq: $v0 } } } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":"VERIFIED_PURCHASE"}"""));
+                "query($source: ReviewSource) { books(where: { reviews: { some: { source: { neq: $source } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"source":"VERIFIED_PURCHASE"}"""));
         });
     }
 
@@ -476,9 +476,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: Int) { books(where: { reviews: { some: { rating: { gte: $v0 } }, "
+                "query($rating: Int) { books(where: { reviews: { some: { rating: { gte: $rating } }, "
                 + "all: { rating: { gt: 1 } } } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":5}"""));
+            Assert.That(query.Variables, Is.EqualTo("""{"rating":5}"""));
         });
     }
 
@@ -501,9 +501,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: String, $v1: ReviewSource) { books(where: { reviews: { some: { reviewer: { eq: $v0 } }, "
-                + "all: { source: { neq: $v1 } } }, inPrint: { eq: true } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":"Ursula","v1":"STAFF_PICK"}"""));
+                "query($critic: String, $source: ReviewSource) { books(where: { reviews: { some: { reviewer: { eq: $critic } }, "
+                + "all: { source: { neq: $source } } }, inPrint: { eq: true } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"critic":"Ursula","source":"STAFF_PICK"}"""));
         });
     }
 
@@ -524,9 +524,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: [ReviewSource]) { books(where: { reviews: { any: true, none: { rating: { eq: 1 } }, "
-                + "all: { source: { in: $v0 } } } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":["STAFF_PICK"]}"""));
+                "query($trusted: [ReviewSource]) { books(where: { reviews: { any: true, none: { rating: { eq: 1 } }, "
+                + "all: { source: { in: $trusted } } } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"trusted":["STAFF_PICK"]}"""));
         });
     }
 
@@ -546,9 +546,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: Int) { books(where: { reviews: { any: true, all: { rating: { gte: $v0 } } } }) { "
+                "query($rating: Int) { books(where: { reviews: { any: true, all: { rating: { gte: $rating } } } }) { "
                 + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":3}"""));
+            Assert.That(query.Variables, Is.EqualTo("""{"rating":3}"""));
         });
     }
 
@@ -566,7 +566,7 @@ public class SearchingTests
             .Variable(last);
 
         Assert.That(query.Document, Is.EqualTo(
-            "query($v0: String, $v1: String) { books(where: { tags: { some: { eq: $v0 }, all: { neq: $v1 } } }) { "
+            "query($tag: String, $last: String) { books(where: { tags: { some: { eq: $tag }, all: { neq: $last } } }) { "
             + Fields + " } }"));
     }
 
@@ -583,9 +583,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: BookFilterInput) { books(where: $v0) { " + Fields + " } }"));
+                "query($where: BookFilterInput) { books(where: $where) { " + Fields + " } }"));
             Assert.That(query.Variables, Is.EqualTo(
-                """{"v0":{"reviews":{"some":{"reviewer":{"eq":"Ursula"}},"all":{"rating":{"gte":3}}}}}"""));
+                """{"where":{"reviews":{"some":{"reviewer":{"eq":"Ursula"}},"all":{"rating":{"gte":3}}}}}"""));
         });
     }
 
@@ -609,9 +609,9 @@ public class SearchingTests
         Assert.Multiple(() =>
         {
             Assert.That(query.Document, Is.EqualTo(
-                "query($v0: Decimal, $v1: Decimal, $v2: String) { books(where: { price: { gte: $v0, lte: $v1 }, "
-                + "title: { eq: $v2 } }) { " + Fields + " } }"));
-            Assert.That(query.Variables, Is.EqualTo("""{"v0":5,"v1":20,"v2":"Dune"}"""));
+                "query($low: Decimal, $high: Decimal, $title: String) { books(where: { price: { gte: $low, lte: $high }, "
+                + "title: { eq: $title } }) { " + Fields + " } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"low":5,"high":20,"title":"Dune"}"""));
         });
     }
 

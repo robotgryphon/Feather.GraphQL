@@ -61,6 +61,7 @@ internal sealed record Argument(string Type, string Name);
 /// <param name="Returns">What the terminal returns, as its replacement has to declare it.</param>
 /// <param name="Parameters">The terminal's parameters after its receiver, defaults included.</param>
 /// <param name="CancellationToken">The parameter the token is passed in, or null.</param>
+/// <param name="Sends">Whether the terminal sends the request, rather than handing back its document.</param>
 internal sealed record CallPair(
     string Key,
     string Terminal,
@@ -70,4 +71,5 @@ internal sealed record CallPair(
     LocationInfo? TerminalAt,
     string Returns,
     string Parameters,
-    string? CancellationToken);
+    string? CancellationToken,
+    bool Sends);

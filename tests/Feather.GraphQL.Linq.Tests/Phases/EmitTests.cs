@@ -45,7 +45,43 @@ public class EmitTests
         var variant = QueryPlanner.Plan(tree, ResultKind.Sequence);
 
         Assert.That(variant.Document, Is.EqualTo(
-            "query($v0: String) { books(where: { genre: { eq: \"sf\" }, author: { name: { eq: $v0 } } }) { title price } }"));
+            "query($author: String) { books(where: { genre: { eq: \"sf\" }, author: { name: { eq: $author } } }) { title price } }"));
+    }
+
+    [Test]
+    public void A_parameter_compared_twice_is_one_variable()
+    {
+        var tree = Books(Where(
+            new FilterCompare(Path("title"), "eq", new Parameter("term", "string", "String")),
+            new FilterCompare(Path("author", "name"), "eq", new Parameter("term", "string", "String"))));
+
+        var variant = QueryPlanner.Plan(tree, ResultKind.Sequence);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(variant.Document, Is.EqualTo(
+                "query($term: String) { books(where: { title: { eq: $term }, author: { name: { eq: $term } } }) { title price } }"));
+            Assert.That(variant.Payload.Select(part => part.Name), Is.EqualTo(new[] { "term" }));
+        });
+    }
+
+    [Test]
+    public void A_name_two_variables_want_is_numbered_from_the_second()
+    {
+        var tree = Books(
+            Where(new FilterCompare(Path("title"), "eq", new Parameter("order", "string", "String"))),
+            order: EquatableArray.From([new OrderKey(Path("title"), false)]));
+
+        Assert.That(QueryPlanner.Plan(tree, ResultKind.Sequence).Document, Is.EqualTo(
+            "query($order: String, $order2: [BookSortInput!]) { books(where: { title: { eq: $order } }, order: $order2) { title price } }"));
+    }
+
+    [Test]
+    public void A_verbatim_parameter_loses_its_at_sign()
+    {
+        var tree = Books(Where(new FilterCompare(Path("title"), "eq", new Parameter("@class", "string", "String"))));
+
+        Assert.That(QueryPlanner.Plan(tree, ResultKind.Sequence).Document, Does.StartWith("query($class: String)"));
     }
 
     [Test]
@@ -72,7 +108,7 @@ public class EmitTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(variant.Document, Is.EqualTo("query($v0: [BookSortInput!]) { books(order: $v0) { title price } }"));
+            Assert.That(variant.Document, Is.EqualTo("query($order: [BookSortInput!]) { books(order: $order) { title price } }"));
             Assert.That(variant.Payload.Single().Steps.Single().Json,
                 Is.EqualTo("""[{"author":{"name":"ASC"}},{"published":"DESC"}]"""));
         });
