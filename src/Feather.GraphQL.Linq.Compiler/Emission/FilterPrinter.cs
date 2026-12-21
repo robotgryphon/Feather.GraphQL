@@ -42,11 +42,13 @@ internal readonly record struct FilterStep(string Json, int Hole);
 /// </param>
 /// <param name="Holes">The values to fill, in the order they are written.</param>
 /// <param name="Writable">Whether every name in it can be written into a document unquoted.</param>
+/// <param name="Raw">Whether the author wrote it as GraphQL, so that it has no form but the literal.</param>
 internal sealed record PrintedFilter(
     IReadOnlyList<FilterStep> Steps,
     IReadOnlyList<FilterStep> Literal,
     IReadOnlyList<FilterHole> Holes,
-    bool Writable)
+    bool Writable,
+    bool Raw = false)
 {
     /// <summary>Whether this filter can be written into the document rather than passed whole.</summary>
     /// <remarks>
@@ -102,6 +104,9 @@ internal static class FilterPrinter
 
     public static PrintedFilter Print(FilterAnd filter)
     {
+        if (filter.Terms.Count == 1 && filter.Terms[0] is FilterRaw raw)
+            return Written(raw);
+
         var clauses = Clauses(filter);
 
         var steps = new StepBuilder();
@@ -118,6 +123,32 @@ internal static class FilterPrinter
         literal.Const(" }");
 
         return new PrintedFilter(steps.Steps, literal.Steps, holes, writable);
+    }
+
+    /// <summary>A filter the author wrote: their text, with a hole for each parameter it names.</summary>
+    private static PrintedFilter Written(FilterRaw raw)
+    {
+        var literal = new StepBuilder();
+        var holes = new List<FilterHole>();
+
+        foreach (var part in raw.Parts)
+        {
+            if (part.Parameter is not { } parameter)
+            {
+                literal.Const(part.Text);
+                continue;
+            }
+
+            literal.Hole(holes.Count);
+            holes.Add(part.Each
+                ? new FilterHole(parameter.Name, parameter.Name, parameter.Scalar,
+                    new FilterRepeat("", "", OfFilters: false, part.Enum))
+                : new FilterHole(
+                    part.Enum is { } naming ? EnumSwitch(naming, parameter.Name) : parameter.Name,
+                    parameter.Name, parameter.Scalar));
+        }
+
+        return new PrintedFilter([], literal.Steps, holes, Writable: true, Raw: true);
     }
 
     private static List<Clause> Clauses(FilterAnd filter)

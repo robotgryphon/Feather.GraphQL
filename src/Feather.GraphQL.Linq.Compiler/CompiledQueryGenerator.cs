@@ -793,6 +793,10 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
                     foreach (var inner in filter.Terms)
                         Node(inner);
                     break;
+                case FilterRaw raw:
+                    foreach (var part in raw.Parts)
+                        Value(part.Parameter);
+                    break;
             }
         }
 

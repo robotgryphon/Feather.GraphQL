@@ -135,6 +135,20 @@ internal sealed record FilterQuantified(EquatableArray<string> Path, string Quan
 /// <param name="Filters">The filters, each on the same type this is a condition of.</param>
 internal sealed record FilterList(string Combinator, EquatableArray<FilterAnd> Filters) : FilterNode;
 
+/// <summary>
+/// A whole filter the author wrote as GraphQL, for what no predicate can say. Always the only
+/// condition of its filter.
+/// </summary>
+/// <param name="Parts">Its text and the parameters it names, in the order they are written.</param>
+internal sealed record FilterRaw(EquatableArray<RawPart> Parts) : FilterNode;
+
+/// <summary>One run of a filter written as GraphQL: text, or a parameter it reads.</summary>
+/// <param name="Text">The text, when this is some.</param>
+/// <param name="Parameter">The parameter, its scalar the type its variable is declared as.</param>
+/// <param name="Each">Whether the parameter is a list, written one element at a time.</param>
+/// <param name="Enum">How the parameter's enum values are named on the wire, when it has them.</param>
+internal sealed record RawPart(string Text, Parameter? Parameter = null, bool Each = false, EnumNaming? Enum = null);
+
 /// <summary>One ordering key.</summary>
 internal sealed record OrderKey(EquatableArray<string> Path, bool Descending);
 
@@ -253,6 +267,7 @@ internal static class QueryTreePrinter
             FilterQuantified quantified => string.Join(".", quantified.Path) + " " + quantified.Quantifier + " ("
                 + string.Join(" and ", quantified.Element.Terms.Select(Term)) + ")",
             FilterList list => "(" + string.Join(" " + list.Combinator + " ", list.Filters.Select(Alternative)) + ")",
+            FilterRaw raw => string.Concat(raw.Parts.Select(p => p.Parameter is { } read ? "$" + read.Name : p.Text)),
             _ => node.ToString()
         };
 

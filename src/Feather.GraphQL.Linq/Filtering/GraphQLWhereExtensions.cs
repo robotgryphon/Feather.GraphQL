@@ -5,8 +5,9 @@ using JetBrains.Annotations;
 namespace Feather.GraphQL.Linq.Filtering;
 
 /// <summary>
-/// <c>Where</c> overloads for the two things LINQ's own cannot say: that the predicate is written
-/// against the server's filter input, and what the server calls its filter argument.
+/// <c>Where</c> overloads for the things LINQ's own cannot say: that the predicate is written
+/// against the server's filter input, what the server calls its filter argument, and a filter that
+/// is no predicate at all.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -116,6 +117,54 @@ public static class GraphQLWhereExtensions
             ArgumentException.ThrowIfNullOrWhiteSpace(argumentName);
 
             return source.WhereFilter(predicate, argumentName);
+        }
+
+        /// <summary>
+        /// Filters by <paramref name="filter"/> as it is written, for a filter no predicate can say.
+        /// </summary>
+        /// <param name="filter">
+        /// The filter as a GraphQL input object, braces included. It has to be a constant, because it
+        /// is part of the document the compiler writes. A <c>$name</c> in it is the query method's
+        /// parameter of that name, sent as a variable.
+        /// </param>
+        /// <remarks>
+        /// The way out when LINQ falls short, and it gives up what LINQ checks: field and operation
+        /// names go to the server unread. It is the whole filter, so any other <c>Where</c> in the
+        /// chain is <c>FGQL015</c>.
+        /// </remarks>
+        /// <example>
+        /// <code>
+        /// [GraphQLQuery]
+        /// static IQueryable&lt;Book&gt; Search(string term)
+        ///     =&gt; GraphQLQueryable.For&lt;Book&gt;("books")
+        ///         .Where("{ title: { contains: $term } }");
+        /// </code>
+        /// </example>
+        public IQueryable<T> Where(string filter)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentException.ThrowIfNullOrWhiteSpace(filter);
+
+            throw GraphQLTranslationException.NotCompiled();
+        }
+
+        /// <summary>
+        /// Filters by <paramref name="filter"/> as it is written, naming the server's filter
+        /// argument inline.
+        /// </summary>
+        /// <param name="argumentName">
+        /// What this schema calls its filter argument — <c>"filter"</c>, where HotChocolate says
+        /// <c>"where"</c>.
+        /// </param>
+        /// <param name="filter">
+        /// The filter as a GraphQL input object, braces included. It has to be a constant; a
+        /// <c>$name</c> in it is the query method's parameter of that name, sent as a variable.
+        /// </param>
+        public IQueryable<T> Where(string argumentName, string filter)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(argumentName);
+
+            return source.Where(filter);
         }
 
         private IQueryable<T> WhereFilter<TFilter>(

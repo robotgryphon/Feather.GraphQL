@@ -51,7 +51,24 @@ internal static class QueryTokenizer
                 return null;
             }
 
-            filter = FilterTokenizer.Tokenize(chain, model, token);
+            if (facts.RawFilter is { } raw)
+            {
+                // Terminals that take a predicate add to the filter without being a Where.
+                if (facts.Predicates.Count > 0)
+                {
+                    declined = new Decline("its filter is written as a string, and a predicate cannot add to it", null);
+                    return null;
+                }
+
+                filter = RawFilterTokenizer.Tokenize(raw, chain.Layers.Of(raw), token, out declined);
+
+                if (filter is null)
+                    return null;
+            }
+            else
+            {
+                filter = FilterTokenizer.Tokenize(chain, model, token);
+            }
 
             if (filter is null)
             {
