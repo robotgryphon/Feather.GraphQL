@@ -145,6 +145,9 @@ internal static class ChainFolder
 
         var layer = layers.Of(expression);
 
+        if (layer.Capture is { } capture)
+            return Known(layer.Model.GetConstantValue(expression, token)) ?? capture(expression);
+
         if (layer.Arguments is not { } arguments)
             return Fold(expression, layer.Method, layer.Model, token);
 

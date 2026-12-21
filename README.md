@@ -113,6 +113,38 @@ refused because the document could not say them: a `Where` or `OrderBy` after th
 but a `Take` or `Skip` after the base's `Select`. A base's `Select` that reads one of the base's
 parameters needs it passed on under the same name, since the projection is copied as written.
 
+### Adding to a query where it is called
+
+The same operators — `Where`, `OrderBy`/`ThenBy`, `Take`, `Skip` and `Select` — may also be
+written between a call and its terminal, reading the caller's own values:
+
+```csharp
+Country[] found = await InContinent(code)
+    .Where(c => c.Name != skipped && c.Continent.Name != settings.Excluded)
+    .Take(pageSize)
+    .ToArrayAsync(cancellationToken);
+```
+
+That call compiles to a query of its own, its document printed at build time like any other, with
+a variable for each value the call reads, named after what it was written as: `$skipped`,
+`$settingsExcluded`, `$pageSize`. A name the method's parameters already use is numbered:
+`$code2`.
+
+**This form has a run-time cost the others do not.** `Queryable.Where` takes an
+`Expression<Func<…>>`, and an interceptor has to keep its signature, so the C# compiler builds an
+expression tree for each lambda every time the line runs — and the values the lambda captured are
+read back out of it, by walking the tree and reading each field or property through reflection.
+Nothing is interpreted or compiled, and it works under NativeAOT, but it allocates per call where a
+query method allocates nothing. An argument the operator takes outright — `Take(pageSize)` — costs
+nothing extra. On a hot path, prefer a query method that [builds on the
+other](#building-one-query-on-another) and takes the values as parameters.
+
+What a call-site lambda may read is narrower than what a method's can, because the value has to be
+found in the expression tree again: a local, a parameter, a field or property read through one, a
+member of the type, or a static. A computed value — `title.ToUpperInvariant()`, `DateTime.Now` —
+is `FGQL015`; put it in a local first. A `Select` at the call may read the row, constants and
+statics, but not the caller's locals, since it runs where the rows are read.
+
 ### Where a query is sent
 
 The compiler writes a query's request and its reader, but not how it is sent. It hands both to the
@@ -287,11 +319,11 @@ has no call to replace — `FGQL017`. Composing a queryable into a local and fil
 not supported; to share part of a chain, put it in a query method of its own and build on it —
 see [Building one query on another](#building-one-query-on-another).
 
-**The terminal goes straight on the call.** `ByCode(code).FirstAsync()` is compiled; storing the
-call's result, returning it, passing it on, putting an operator between the two
-(`ByCode(code).Take(5).FirstAsync()`), or taking the method as a delegate all reach the real body
-— a queryable nothing can run. An operator you want there belongs in a query method that builds on
-this one. `FGQL018` catches each of these at build time, naming which.
+**The terminal goes on the call, in the same expression.** `ByCode(code).FirstAsync()` and
+`ByCode(code).Take(5).FirstAsync()` are compiled; storing the call's result, returning it, passing
+it on, putting an operator between the two that a query is not compiled from
+(`ByCode(code).Distinct().FirstAsync()`), or taking the method as a delegate all reach the real
+body — a queryable nothing can run. `FGQL018` catches each of these at build time, naming which.
 
 **What you do with the answer is yours.** `(await ByCode(code).ToArrayAsync(token)).Roster()` is
 ordinary code: the compiled part ends at the await, and the rest runs as you wrote it over the

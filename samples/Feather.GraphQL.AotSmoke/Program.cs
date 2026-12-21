@@ -47,6 +47,22 @@ internal static partial class Program
         failures += Check("printed document",
             Countries().ToGraphQLQuery() == "query { countries { name continent { name } } }");
 
+        // Operators at the call: the captured values are read back out of the expression tree the
+        // C# compiler built for the lambda, which has to survive trimming and native compilation.
+        string name = "Japan";
+        var options = new Limits { Size = 2 };
+
+        string[] names = await AllCountries()
+            .Where(c => c.Name == name && c.Continent.Name != Excluded)
+            .Take(options.Size)
+            .Select(c => c.Name)
+            .ToArrayAsync();
+
+        failures += Check("call-site operators", names.Length == 2
+            && handler.LastBody.Contains("\"name\":\"Japan\"", StringComparison.Ordinal)
+            && handler.LastBody.Contains("\"excluded\":\"Antarctica\"", StringComparison.Ordinal)
+            && handler.LastBody.Contains("\"optionsSize\":2", StringComparison.Ordinal));
+
         Console.WriteLine(failures == 0 ? "AOT smoke: OK" : $"AOT smoke: {failures} FAILED");
 
         return failures;
@@ -61,6 +77,19 @@ internal static partial class Program
     private static IQueryable<Country> Countries()
         => GraphQLQueryable.For<Country>("countries")
             .Select(c => new Country { Name = c.Name, Continent = new Continent { Name = c.Continent.Name } });
+
+    /// <summary>A chain the call adds to.</summary>
+    [GraphQLQuery]
+    private static IQueryable<Country> AllCountries() => GraphQLQueryable.For<Country>("countries");
+
+    /// <summary>A static a call-site lambda reads.</summary>
+    private static string Excluded { get; } = "Antarctica";
+
+    /// <summary>An object of the caller's, whose member a call-site operator reads.</summary>
+    private sealed class Limits
+    {
+        public int Size { get; init; }
+    }
 
     private static int Check(string what, bool ok)
     {

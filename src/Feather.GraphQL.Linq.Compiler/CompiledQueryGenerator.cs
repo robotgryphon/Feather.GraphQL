@@ -394,7 +394,6 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
     {
         var terminal = (InvocationExpressionSyntax)context.Node;
         var access = (MemberAccessExpressionSyntax)terminal.Expression;
-        var source = (InvocationExpressionSyntax)access.Expression;
         var model = context.SemanticModel;
 
         if (model.GetSymbolInfo(terminal, token).Symbol is not IMethodSymbol reducer
@@ -403,11 +402,25 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             || terminal.ArgumentList.Arguments.Any(argument => argument.Expression is LambdaExpressionSyntax))
             return null;
 
-        if (model.GetSymbolInfo(source, token).Symbol is not IMethodSymbol method)
-            return null;
+        // The operators written between the call and its terminal, first applied first, down to
+        // the call itself. Only a method marked as a chain is intercepted.
+        var operators = new List<(InvocationExpressionSyntax Call, IMethodSymbol Operator)>();
+        var current = Unwrapped(access.Expression);
 
-        // Only a method marked as a chain is intercepted.
-        if (!method.GetAttributes().Any(x => x.AttributeClass?.ToDisplayString() == Attribute))
+        while (current is InvocationExpressionSyntax call
+               && model.GetSymbolInfo(call, token).Symbol is IMethodSymbol called
+               && !Marked(called))
+        {
+            if (!IsSiteOperator(called) || call.Expression is not MemberAccessExpressionSyntax applied)
+                return null;
+
+            operators.Insert(0, (call, called));
+            current = Unwrapped(applied.Expression);
+        }
+
+        if (current is not InvocationExpressionSyntax source
+            || model.GetSymbolInfo(source, token).Symbol is not IMethodSymbol method
+            || !Marked(method))
             return null;
 
         var parameters = new List<string>();
@@ -438,7 +451,354 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             reducer.ReturnType.ToDisplayString(_signature),
             string.Join(", ", parameters),
             cancellation,
-            reducer.Name != QueryString);
+            reducer.Name != QueryString,
+            operators.Count == 0 ? null : Site(method, operators, access.Expression, model, token));
+    }
+
+    private static bool Marked(IMethodSymbol method)
+        => method.GetAttributes().Any(x => x.AttributeClass?.ToDisplayString() == Attribute);
+
+    private static ExpressionSyntax Unwrapped(ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+
+        return expression;
+    }
+
+    /// <summary>
+    /// Whether an operator may be written between a query method's call and its terminal.
+    /// </summary>
+    /// <remarks>
+    /// The ones a chain is compiled from and that hand back a queryable: filtering, ordering,
+    /// projecting and paging. The rest of <c>Queryable</c> is refused in a method's chain, and is
+    /// left alone here so the analyzer's message about it is the one read.
+    /// </remarks>
+    internal static bool IsSiteOperator(IMethodSymbol method)
+        => QueryChainReader.Outermost(method.ContainingType)?.ToDisplayString() switch
+        {
+            "System.Linq.Queryable" => method.Name is "Where" or "OrderBy" or "OrderByDescending" or "ThenBy"
+                or "ThenByDescending" or "Select" or "Take" or "Skip",
+            "Feather.GraphQL.Linq.Filtering.GraphQLWhereExtensions" => true,
+            _ => false
+        };
+
+    /// <summary>
+    /// What a call's own operators make of the method's query, and what has to be read where they
+    /// are written to send it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The method's chain is read as it is for the method itself, and the call's operators applied
+    /// after it, as one more layer. A value one of them reads is neither a parameter of the method
+    /// nor anything the build knows, so it is a value of the call's: named after what it was
+    /// written as, and read where the call is.
+    /// </para>
+    /// <para>
+    /// A value an operator takes outright — <c>Take(size)</c> — is its argument. One a lambda reads
+    /// is read out of the expression tree the C# compiler builds for it, which only works for a
+    /// value it captured as written: a local, a parameter, a field or property of one, or a static.
+    /// Anything else, a call above all, is refused with a request to put it in a local first.
+    /// </para>
+    /// </remarks>
+    private static CallSite? Site(
+        IMethodSymbol method,
+        List<(InvocationExpressionSyntax Call, IMethodSymbol Operator)> operators,
+        ExpressionSyntax receiver,
+        SemanticModel model,
+        CancellationToken token)
+    {
+        var first = LocationInfo.From((operators[0].Call.Expression as MemberAccessExpressionSyntax)?.Name.GetLocation());
+
+        CallSite Declined(Decline decline)
+            => new(null, decline, first, "", EquatableArray<SiteOperator>.Empty, EquatableArray<SiteValue>.Empty);
+
+        method = method.OriginalDefinition;
+
+        if (method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) is not MethodDeclarationSyntax declaration
+            || Chain(declaration) is not { } body)
+            return null;
+
+        var methodModel = declaration.SyntaxTree == model.SyntaxTree
+            ? model
+            : model.Compilation.GetSemanticModel(declaration.SyntaxTree);
+
+        // The method's own chain. One that cannot be read is reported at the method.
+        var layers = new List<ChainLayer>();
+
+        if (Read(method, declaration, body, methodModel, null, layers, token, new Refusals(), out _) is not { } based)
+            return null;
+
+        // What the call's lambdas read, by the path each was written as.
+        var captured = new Dictionary<string, (SiteValue Value, int Operator, string Argument, EquatableArray<string> Path)>();
+        var taken = new HashSet<string>(method.Parameters.Select(p => p.Name).Concat(_generatedLocals), StringComparer.Ordinal);
+
+        Value? Capture(ExpressionSyntax expression)
+        {
+            int index = operators.FindIndex(o => o.Call.ArgumentList.Span.Contains(expression.Span));
+
+            if (index < 0)
+                return null;
+
+            var (call, op) = operators[index];
+
+            // An argument that is itself the value is handed to the replacement as it is.
+            if (expression.Parent is ArgumentSyntax { Parent: ArgumentListSyntax list } outright && list.Parent == call)
+            {
+                int position = list.Arguments.IndexOf(outright);
+
+                if (position < 0 || position >= op.Parameters.Length)
+                    return null;
+
+                // Named after what it was written as, when that is a name: Take(size) is $size.
+                string called = Path(expression, model, token) is { } written ? Named(written) : op.Parameters[position].Name;
+
+                return Captured("arg" + index + "_" + position, called, [], expression, index, op.Parameters[position].Name);
+            }
+
+            var lambda = expression.FirstAncestorOrSelf<LambdaExpressionSyntax>();
+
+            if (lambda?.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax owner } holder
+                || owner.Parent != call
+                || Path(expression, model, token) is not { } path)
+                return null;
+
+            int argument = owner.Arguments.IndexOf(holder);
+
+            if (argument < 0 || argument >= op.Parameters.Length)
+                return null;
+
+            // A static is found under its type's name, and named after the member alone.
+            bool isStatic = model.GetSymbolInfo(expression, token).Symbol is { IsStatic: true };
+            string name = Named(isStatic ? path.GetRange(1, path.Count - 1) : path);
+
+            return Captured(string.Join(".", path), name, path, expression, index, op.Parameters[argument].Name);
+        }
+
+        Value? Captured(string key, string name, List<string> path, ExpressionSyntax expression, int index, string argument)
+        {
+            if (model.GetTypeInfo(expression, token).Type is not { TypeKind: not TypeKind.Error } type)
+                return null;
+
+            if (!captured.TryGetValue(key, out var known))
+            {
+                string unique = name;
+
+                for (int n = 2; !taken.Add(unique); n++)
+                    unique = name + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                known = (new SiteValue(unique, type.ToDisplayString(_signature)), index, argument, EquatableArray.From(path));
+                captured[key] = known;
+            }
+
+            return new Parameter(known.Value.Name, known.Value.Type, GraphQLTypeFacts.ScalarName(type));
+        }
+
+        var unread = new Refusals();
+        var site = new ChainLayer(method, receiver, model, null, Capture);
+
+        if (QueryChainReader.ReadOver(based, (InvocationExpressionSyntax)Unwrapped(SourceOf(operators[0].Call)), receiver,
+                model, token, unread) is not { } facts)
+            return Declined(Decline.From(unread.First, "the operators applied to the call could not be read"));
+
+        if (facts.SetsFilterProvider && facts.HasFilter)
+            return Declined(new Decline("its options name a filter dialect other than the one this writes", null));
+
+        if (facts.HasOpaqueOrdering)
+            return Declined(new Decline("an ordering applied to the call is not a key selector written there", null));
+
+        if (ChainFolder.Fold(facts, new ChainLayers(layers, site), token, out var unfolded) is not { } folded)
+            return Declined(unfolded!);
+
+        if (QueryTokenizer.Tokenize(folded, method.Name, model, token, out var untokenized) is not { } tree)
+            return Declined(untokenized!);
+
+        // Only what the query ended up reading is read at the call.
+        var used = Used(tree);
+        var values = new List<SiteValue>();
+        var fills = operators.Select(_ => new List<SiteFill>()).ToList();
+
+        foreach (var (value, index, argument, path) in captured.Values.OrderBy(c => c.Value.Name, StringComparer.Ordinal))
+        {
+            if (!used.Contains(value.Name))
+                continue;
+
+            fills[index].Add(new SiteFill(values.Count, argument, path));
+            values.Add(value);
+        }
+
+        var replaced = new List<SiteOperator>();
+
+        for (int i = 0; i < operators.Count; i++)
+        {
+            var (call, op) = operators[i];
+
+            if (model.GetInterceptableLocation(call, token) is not { } where
+                || Element(op.ReturnType) is not { } produced
+                || model.GetTypeInfo(Unwrapped(SourceOf(call)), token).Type is not { } incoming
+                || Element(incoming) is not { } consumed)
+                return null;
+
+            string queryable = op.Name.StartsWith("ThenBy", StringComparison.Ordinal)
+                ? "global::System.Linq.IOrderedQueryable<"
+                : "global::System.Linq.IQueryable<";
+
+            var parameters = new List<string>();
+
+            foreach (var parameter in op.Parameters)
+            {
+                if (Default(parameter) is not { } rendered)
+                    return null;
+
+                parameters.Add(rendered);
+            }
+
+            replaced.Add(new SiteOperator(
+                where.GetInterceptsLocationAttributeSyntax(),
+                op.Name,
+                queryable + consumed.ToDisplayString(_signature) + ">",
+                op.ReturnType.ToDisplayString(_signature),
+                produced.ToDisplayString(_signature),
+                string.Join(", ", parameters),
+                EquatableArray.From(fills[i])));
+        }
+
+        var last = operators[operators.Count - 1].Operator;
+
+        return new CallSite(
+            tree,
+            null,
+            first,
+            Element(last.ReturnType)!.ToDisplayString(_signature),
+            EquatableArray.From(replaced),
+            EquatableArray.From(values));
+    }
+
+    /// <summary>Locals the terminal's replacement declares, which a value read at the call must not be named.</summary>
+    private static readonly string[] _generatedLocals = ["body", "rows", "source", "reply", "total", "i"];
+
+    /// <summary>The receiver an operator is applied to.</summary>
+    private static ExpressionSyntax SourceOf(InvocationExpressionSyntax call)
+        => ((MemberAccessExpressionSyntax)call.Expression).Expression;
+
+    /// <summary>What a queryable holds.</summary>
+    private static ITypeSymbol? Element(ITypeSymbol type)
+        => type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named
+           && named.ConstructedFrom.ToDisplayString(_qualified) is "global::System.Linq.IQueryable<T>"
+               or "global::System.Linq.IOrderedQueryable<T>"
+            ? named.TypeArguments[0]
+            : null;
+
+    /// <summary>
+    /// A value a call site's lambda captured, as the path it is written as, or null when it is not
+    /// one the expression tree can be read back for.
+    /// </summary>
+    /// <remarks>
+    /// A local or a parameter of the method the call is in, then fields and properties read through
+    /// it; an instance member of the type, bare or through <c>this</c>; or a static, under its type's
+    /// name. The lambda's own parameters are the rows, not values.
+    /// </remarks>
+    private static List<string>? Path(ExpressionSyntax expression, SemanticModel model, CancellationToken token)
+    {
+        switch (expression)
+        {
+            case ParenthesizedExpressionSyntax parenthesized:
+                return Path(parenthesized.Expression, model, token);
+
+            // The name in `x.Name` is not a value on its own: the member access is.
+            case IdentifierNameSyntax identifier
+                when identifier.Parent is MemberAccessExpressionSyntax owner && owner.Name == identifier:
+                return null;
+
+            case IdentifierNameSyntax identifier:
+                return model.GetSymbolInfo(identifier, token).Symbol switch
+                {
+                    ILocalSymbol local => [local.Name],
+                    IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction } } parameter
+                        => [parameter.Name],
+                    IFieldSymbol or IPropertySymbol when model.GetSymbolInfo(identifier, token).Symbol is { IsStatic: true } member
+                        => [member.ContainingType.Name, member.Name],
+                    IFieldSymbol or IPropertySymbol => [identifier.Identifier.ValueText],
+                    _ => null
+                };
+
+            case MemberAccessExpressionSyntax access:
+            {
+                if (model.GetSymbolInfo(access, token).Symbol is not { Kind: SymbolKind.Field or SymbolKind.Property } member)
+                    return null;
+
+                if (member.IsStatic)
+                    return [member.ContainingType.Name, member.Name];
+
+                if (access.Expression is ThisExpressionSyntax)
+                    return [member.Name];
+
+                if (Path(access.Expression, model, token) is not { } path)
+                    return null;
+
+                path.Add(member.Name);
+                return path;
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>What a value read at the call is called: its path, run together.</summary>
+    private static string Named(List<string> path)
+    {
+        var builder = new StringBuilder();
+
+        foreach (string step in path)
+        {
+            string plain = step.TrimStart('_');
+
+            if (plain.Length == 0)
+                continue;
+
+            builder.Append(builder.Length == 0 ? char.ToLowerInvariant(plain[0]) : char.ToUpperInvariant(plain[0]))
+                .Append(plain, 1, plain.Length - 1);
+        }
+
+        return builder.Length > 0 ? builder.ToString() : "value";
+    }
+
+    /// <summary>The names of every parameter a query reads.</summary>
+    private static HashSet<string> Used(QueryTree tree)
+    {
+        var used = new HashSet<string>(StringComparer.Ordinal);
+
+        void Value(Value? value)
+        {
+            if (value is Parameter parameter)
+                used.Add(parameter.Name);
+        }
+
+        void Node(FilterNode node)
+        {
+            switch (node)
+            {
+                case FilterCompare compare: Value(compare.Value); break;
+                case FilterIn @in: Value(@in.Values); break;
+                case FilterSuperset superset: Value(superset.Values); break;
+                case FilterQuantified quantified:
+                    foreach (var inner in quantified.Element.Terms)
+                        Node(inner);
+                    break;
+            }
+        }
+
+        if (tree.Filter is { } filter)
+        {
+            foreach (var term in filter.Terms)
+                Node(term);
+        }
+
+        Value(tree.Page.Take);
+        Value(tree.Page.Skip);
+
+        return used;
     }
 
     /// <summary>Whether a method is one of the terminals a compiled call can end in.</summary>
@@ -497,6 +857,7 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
             // Only the terminals a caller applied are planned, and one the chain cannot serve is
             // reported where it was asked for: the same chain may be good under every other.
             var variants = new Dictionary<ResultKind, Variant>();
+            var sited = new Dictionary<CallPair, Variant>();
             var usable = new List<CallPair>();
 
             foreach (var pair in called[source.Key])
@@ -504,6 +865,30 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
                 // Sending with nowhere to send to was reported at the method.
                 if (pair.Sends && source.Unsent is not null)
                     continue;
+
+                // Operators of the call's own make a query of their own, planned on its own.
+                if (pair.Site is { } site)
+                {
+                    if (site.Declined is { } unsited)
+                    {
+                        Report(context, ChainDiagnostics.NotCompiled, unsited.Where ?? site.Where, source.Name,
+                            "where it is called, " + unsited.Reason);
+                        continue;
+                    }
+
+                    var own = QueryPlanner.Plan(site.Tree!, pair.Kind);
+
+                    if (own.Declined is { } undone)
+                    {
+                        Report(context, ChainDiagnostics.NotCompiled, undone.Where ?? site.Where, source.Name,
+                            "with " + pair.Terminal + " where it is called, " + undone.Reason);
+                        continue;
+                    }
+
+                    sited[pair] = own;
+                    usable.Add(pair);
+                    continue;
+                }
 
                 if (!variants.TryGetValue(pair.Kind, out var variant))
                     variants[pair.Kind] = variant = QueryPlanner.Plan(source.Tree!, pair.Kind);
@@ -523,7 +908,7 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
 
             context.AddSource(
                 "GraphQLCompiledQuery" + index + ".g.cs",
-                SourceText.From(QueryEmitter.File(source, usable, variants, index), Encoding.UTF8));
+                SourceText.From(QueryEmitter.File(source, usable, variants, sited, index), Encoding.UTF8));
 
             if (usable.Any(pair => pair.Sends))
                 written.Add(source);

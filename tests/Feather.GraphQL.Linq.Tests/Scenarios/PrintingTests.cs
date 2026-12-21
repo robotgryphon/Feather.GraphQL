@@ -90,13 +90,23 @@ public class PrintingTests
         });
     }
 
-    /// <summary>An operator between the call and the terminal is FGQL018 here too, as under any other terminal.</summary>
+    /// <summary>An operator a query is not compiled from, between the call and the terminal, is FGQL018 here too.</summary>
     [Test]
     public void An_operator_after_the_call_is_FGQL018()
     {
         var query = new CompiledQuery(GraphQLQueryable.For<Book>("books"))
-            .Ending("Skip(1).ToGraphQLQuery()");
+            .Ending("Distinct().ToGraphQLQuery()");
 
         Assert.That(query.Diagnostics, Does.Contain("FGQL018"));
+    }
+
+    /// <summary>Paging at the call is part of the call's own document.</summary>
+    [Test]
+    public void Paging_at_the_call_is_printed()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books"))
+            .Ending("Skip(1).ToGraphQLQuery()");
+
+        Assert.That(query.Printed, Does.Contain("skip: 1"));
     }
 }
