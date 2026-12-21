@@ -662,7 +662,6 @@ interceptor, which is a build error rather than a silent fallback.
 | `!expr` | negated operation (`neq`, `ncontains`, …), pushed to the leaf |
 | `p.Name.Contains/StartsWith/EndsWith(x)` | `{ name: { contains / startsWith / endsWith: … } }` |
 | `list.Contains(p.Id)` | `{ id: { in: … } }` |
-| `p.Id == a \|\| p.Id == b` | `{ id: { in: [a, b] } }` — see below |
 | `p.Address.City == x` | `{ address: { city: { eq: … } } }` |
 | `p.Tags.Any(t => …)` / `.All(…)` | `{ tags: { some / all: { … } } }` |
 | `!p.Tags.Any(t => …)` | `{ tags: { none: { … } } }` |

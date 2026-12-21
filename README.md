@@ -268,13 +268,26 @@ caller applies to the call. Everything between is from this table; anything else
 
 | Method                           | Effect on the document                                           | Notes                                                                                                       |
 | -------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Where(p => …)`                  | `where: …`, a filter input built  from the element's own fields | Conjunctions of comparisons on member paths. A `bool` member alone is `eq: true`, negated `eq: false`.      |
+| `Where(p => …)`                  | `where: …`, a filter input built  from the element's own fields | Comparisons on member paths, joined with `&&` and `\|\|`. A `bool` member alone is `eq: true`, negated `eq: false`. |
 | `Where("arg", (TFilter f) => …)` | `arg: …`, a filter input of **your** shape                        | For when the schema's filter type is not the element's. The argument name is yours.                         |
 | `OrderBy` / `OrderByDescending`  | `order: $order` — `[{"field":"ASC"}]`                            | Keys and directions are known at build time, so the whole argument is a **constant**, not a variable value. |
 | `ThenBy` / `ThenByDescending`    | appends to the same array                                        | Order of keys is the order you wrote them.                                                                  |
 | `Select(c => …)`                 | **becomes the selection set**                                    | Only the fields you project are requested. The last `Select` wins.                                          |
 | `Take(n)`                        | `take: n`, or `first: n` under cursor paging                     | A literal or a `const` is written into the document; only a value the method was handed binds a variable.   |
 | `Skip(n)`                        | `skip: n`                                                        | Same rule. Not available under cursor paging — there is no offset to skip to.                               |
+
+`||` becomes HotChocolate's `or:` list, and nests with `&&` as deeply as you write it, inside `Any`
+and `All` included. Every value still gets a variable of its own:
+
+```csharp
+.Where(b => b.InPrint && (b.Title == term || b.Author.Name == term || b.Price < budget))
+// where: { inPrint: { eq: true }, or: [{ title: { eq: $term } }, { author: { name: { eq: $term } } }, { price: { lt: $budget } }] }
+```
+
+`&&` needs no list until two conditions repeat an operation on one field, which one object cannot
+hold; the repeat goes in `and:`. So `b.Title != a && b.Title != c` is
+`{ title: { neq: $a }, and: [{ title: { neq: $c } }] }`. HotChocolate has neither list on the elements
+of a list of numbers, dates, flags or enums, so `b.Scores.Any(s => s == 1 || s == 2)` is `FGQL015`.
 
 ### Ending the chain
 

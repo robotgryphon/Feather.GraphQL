@@ -13,15 +13,14 @@ namespace Feather.GraphQL.Linq.Compiler.Tokenizing;
 /// <remarks>
 /// <para>
 /// Deliberately narrow. It reads a conjunction of comparisons on member paths — the shape most
-/// predicates actually are — plus the three other conditions the dialect can be certain of: a
+/// predicates actually are — plus the other conditions the dialect can be certain of: a
 /// boolean member alone or negated, which stands for its comparison with <c>true</c> or
 /// <c>false</c>; <c>values.Contains(e.Field)</c>; <c>e.Field.IsSupersetOf(values)</c>; and the
 /// quantifiers over a collection field — <c>Any</c> with or without a condition, <c>All</c>, and
 /// a negated <c>Any</c> — whose condition is itself read by these same rules, one element at a
-/// time. Several conditions may name one field — <c>Any</c> and <c>All</c> over the same
-/// collection, or both ends of a range — as long as each is a different operation. Everything
-/// else — disjunction, negation of anything else, string operations — is declined rather than
-/// guessed at.
+/// time. Alternatives, <c>a || b</c>, are an <c>or:</c> list of filters read by these same rules,
+/// and conditions that repeat an operation on one field are an <c>and:</c> list. Everything
+/// else — negation of anything else, string operations — is declined rather than guessed at.
 /// </para>
 /// <para>
 /// Every <c>Where</c> the chain applied is part of one conjunction, flattened in the order they
@@ -34,6 +33,7 @@ internal static class FilterTokenizer
     public static FilterAnd? Tokenize(FoldedChain chain, SemanticModel model, CancellationToken token)
     {
         var terms = new List<FilterNode>();
+        IParameterSymbol? row = null;
 
         foreach (var predicate in chain.Facts.Predicates)
         {
@@ -44,14 +44,14 @@ internal static class FilterTokenizer
                 || model.GetSymbolInfo(predicate, token).Symbol is not IMethodSymbol { Parameters.Length: 1 } lambda)
                 return null;
 
-            if (!Collect(body, lambda.Parameters[0], chain, model, token, terms))
+            row = lambda.Parameters[0];
+
+            if (!Collect(body, row, chain, model, token, terms))
                 return null;
         }
 
-        if (terms.Count == 0 || Collides(terms))
-            return null;
-
-        return new FilterAnd(EquatableArray.From(terms));
+        // Every predicate filters the same type, so any one's row says what its input can hold.
+        return row is null ? null : Conjunction(terms, row);
     }
 
     private static bool Collect(
@@ -70,6 +70,9 @@ internal static class FilterTokenizer
             case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalAndExpression } and:
                 return Collect(and.Left, row, chain, model, token, terms)
                     && Collect(and.Right, row, chain, model, token, terms);
+
+            case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalOrExpression } or:
+                return Either(or, row, chain, model, token, terms);
 
             case BinaryExpressionSyntax binary when Operation(binary.Kind()) is { } operation:
                 return Comparison(binary, operation, row, chain, model, token, terms);
@@ -255,8 +258,7 @@ internal static class FilterTokenizer
         var condition = new List<FilterNode>();
 
         if (!Collect(body, inner.Parameters[0], chain, model, token, condition)
-            || condition.Count == 0
-            || Collides(condition))
+            || Conjunction(condition, inner.Parameters[0]) is not { } element)
             return false;
 
         // A superset is written as a list of the queried type's filters, which inside a
@@ -269,7 +271,7 @@ internal static class FilterTokenizer
 
         string quantifier = negated ? "none" : method.Name == "All" ? "all" : "some";
 
-        terms.Add(new FilterQuantified(path, quantifier, new FilterAnd(EquatableArray.From(condition))));
+        terms.Add(new FilterQuantified(path, quantifier, element));
 
         return true;
     }
@@ -405,63 +407,140 @@ internal static class FilterTokenizer
     }
 
     /// <summary>
+    /// <c>a || b || c</c>: one <c>or:</c> list, each alternative a filter of its own.
+    /// </summary>
+    /// <remarks>
+    /// An <c>IsSupersetOf</c> is declined as an alternative. It is a list with one filter per value,
+    /// and given no values HotChocolate drops the empty list rather than reading it as true — which
+    /// changes nothing in a conjunction, but turns "always" into "never" among alternatives.
+    /// </remarks>
+    private static bool Either(
+        BinaryExpressionSyntax or,
+        IParameterSymbol row,
+        FoldedChain chain,
+        SemanticModel model,
+        CancellationToken token,
+        List<FilterNode> terms)
+    {
+        if (!TakesLists(row))
+            return false;
+
+        var branches = new List<FilterAnd>();
+
+        foreach (var alternative in Alternatives(or))
+        {
+            var condition = new List<FilterNode>();
+
+            if (!Collect(alternative, row, chain, model, token, condition)
+                || condition.Exists(term => term is FilterSuperset)
+                || Conjunction(condition, row) is not { } branch)
+                return false;
+
+            branches.Add(branch);
+        }
+
+        terms.Add(new FilterList("or", EquatableArray.From(branches)));
+
+        return true;
+    }
+
+    /// <summary>The operands of a run of <c>||</c>, left to right, whatever its parentheses.</summary>
+    private static IEnumerable<ExpressionSyntax> Alternatives(ExpressionSyntax expression)
+    {
+        if (Unwrap(expression) is not BinaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalOrExpression } or)
+            return [expression];
+
+        return [.. Alternatives(or.Left), .. Alternatives(or.Right)];
+    }
+
+    /// <summary>
+    /// Whether the filter input for <paramref name="row"/> has <c>and:</c> and <c>or:</c>.
+    /// </summary>
+    /// <remarks>
+    /// An object's does, and so does a string's. HotChocolate turns both off for the operations on
+    /// numbers, dates, flags and enums, which is what an element of a list of those is filtered by.
+    /// </remarks>
+    private static bool TakesLists(IParameterSymbol row)
+        => row.Type.SpecialType == SpecialType.System_String
+            || (GraphQLTypeFacts.ScalarName(row.Type) is null
+                && GraphQLTypeFacts.UnwrapNullable(row.Type).TypeKind != TypeKind.Enum);
+
+    /// <summary>
+    /// The conditions as one conjunction no two of which are written as the same member, or null
+    /// when the filter input has no way to say it.
+    /// </summary>
+    /// <remarks>
+    /// The dialect writes a conjunction as one object, so conditions on one field share a member —
+    /// <c>price: { gte: $low, lte: $high }</c> — for as long as their operations differ. A condition
+    /// that would repeat a member already written goes into the filter's <c>and:</c> list instead,
+    /// as a filter of its own.
+    /// </remarks>
+    private static FilterAnd? Conjunction(List<FilterNode> terms, IParameterSymbol row)
+    {
+        if (terms.Count == 0)
+            return null;
+
+        var kept = new List<FilterNode>();
+        var repeated = new List<FilterNode>();
+
+        foreach (var term in terms)
+            (kept.Exists(other => Collide(other, term)) ? repeated : kept).Add(term);
+
+        if (repeated.Count == 0)
+            return new FilterAnd(EquatableArray.From(kept));
+
+        if (!TakesLists(row))
+            return null;
+
+        // The list needs the name `and` to itself, so a superset already under it joins the list.
+        var list = kept.FindAll(NamedAnd);
+        kept.RemoveAll(NamedAnd);
+        list.AddRange(repeated);
+
+        var branches = new List<FilterAnd>();
+
+        foreach (var term in list)
+            branches.Add(new FilterAnd(EquatableArray.From(new List<FilterNode> { term })));
+
+        kept.Add(new FilterList("and", EquatableArray.From(branches)));
+
+        return new FilterAnd(EquatableArray.From(kept));
+    }
+
+    private static bool NamedAnd(FilterNode term)
+        => Member(term).Path is { Count: > 0 } path && path[0] == "and";
+
+    /// <summary>
     /// Whether two conditions would be written as two members of the same name: the same operation
     /// on the same field, or one condition on a field inside another's.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The dialect writes a filter as one object, so two conditions on one field are one member
-    /// holding both operations — <c>reviews: { some: { … }, all: { … } }</c>, or
-    /// <c>price: { gte: $low, lte: $high }</c> — and that is only possible while the operations
-    /// differ. Two of the same operation would be two members of the same name, which is where the
-    /// only way out is an explicit <c>and:</c> array, and this declines rather than reproduces that.
-    /// </para>
-    /// <para>
-    /// Every operation on one field is a condition the element has to meet, so writing them side
-    /// by side says what the conjunction said.
-    /// </para>
-    /// </remarks>
-    private static bool Collides(List<FilterNode> terms)
+    private static bool Collide(FilterNode left, FilterNode right)
     {
-        var paths = new List<EquatableArray<string>>();
-        var operations = new List<string>();
+        var (path, operation) = Member(left);
+        var (other, otherOperation) = Member(right);
 
-        foreach (var term in terms)
-        {
-            // A superset is written under the filter's own `and`, which nothing else names.
-            (EquatableArray<string> path, string operation) = term switch
-            {
-                FilterCompare compare => (compare.Path, compare.Operation),
-                FilterIn @in => (@in.Path, "in"),
-                FilterQuantified quantified => (quantified.Path, quantified.Quantifier),
-                _ => (EquatableArray.From(["and"]), "")
-            };
+        int shared = 0;
+        while (shared < path.Count && shared < other.Count && path[shared] == other[shared])
+            shared++;
 
-            paths.Add(path);
-            operations.Add(operation);
-        }
+        if (shared != path.Count && shared != other.Count)
+            return false;
 
-        for (int i = 0; i < paths.Count; i++)
-        {
-            for (int j = i + 1; j < paths.Count; j++)
-            {
-                int shared = 0;
-                while (shared < paths[i].Count && shared < paths[j].Count && paths[i][shared] == paths[j][shared])
-                    shared++;
-
-                if (shared != paths[i].Count && shared != paths[j].Count)
-                    continue;
-
-                // One field, two different operations: both are written in its one object.
-                if (paths[i].Count == paths[j].Count && operations[i] != operations[j])
-                    continue;
-
-                return true;
-            }
-        }
-
-        return false;
+        // One field, two different operations: both are written in its one object.
+        return path.Count != other.Count || operation == otherOperation;
     }
+
+    /// <summary>Where a condition is written: the path to its member, and the operation there.</summary>
+    private static (EquatableArray<string> Path, string Operation) Member(FilterNode term)
+        => term switch
+        {
+            FilterCompare compare => (compare.Path, compare.Operation),
+            FilterIn @in => (@in.Path, "in"),
+            FilterQuantified quantified => (quantified.Path, quantified.Quantifier),
+            FilterList list => (EquatableArray.From([list.Combinator]), ""),
+            // A superset is written under the filter's own `and`.
+            _ => (EquatableArray.From(["and"]), "")
+        };
 
     /// <summary>HotChocolate's operation for a comparison, or null for anything else.</summary>
     private static string? Operation(SyntaxKind kind)
