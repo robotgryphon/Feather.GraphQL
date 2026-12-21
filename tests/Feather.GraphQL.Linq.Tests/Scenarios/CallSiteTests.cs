@@ -95,6 +95,24 @@ public class CallSiteTests
         });
     }
 
+    /// <summary>A value read inside a nested lambda at the call is captured by the operator's lambda, and read through it.</summary>
+    [Test]
+    public void A_local_inside_a_nested_lambda_is_read()
+    {
+        string critic = "Le Guin";
+
+        var query = ByAuthor("Herbert")
+            .Local(critic)
+            .Ending("Where(b => b.Reviews.Any(r => r.Reviewer == critic)).ToArrayAsync(default)");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(query.Diagnostics, Is.Empty);
+            Assert.That(query.Document, Does.Contain("reviews: { some: { reviewer: { eq: $critic } } }"));
+            Assert.That(query.Variables, Is.EqualTo("""{"author":"Herbert","critic":"Le Guin"}"""));
+        });
+    }
+
     /// <summary>A local named like something the replacement declares is a variable of another name.</summary>
     [Test]
     public void A_local_named_like_a_generated_one_is_numbered()

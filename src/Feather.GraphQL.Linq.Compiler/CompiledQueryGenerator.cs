@@ -556,10 +556,12 @@ public sealed class CompiledQueryGenerator : IIncrementalGenerator
                 return Captured("arg" + index + "_" + position, called, [], expression, index, op.Parameters[position].Name);
             }
 
-            var lambda = expression.FirstAncestorOrSelf<LambdaExpressionSyntax>();
+            // The operator's own lambda, which a value inside a nested one — r => r.Reviewer == critic
+            // inside b => b.Reviews.Any(…) — is captured by too, and read through.
+            var lambda = expression.Ancestors().OfType<LambdaExpressionSyntax>()
+                .FirstOrDefault(candidate => candidate.Parent is ArgumentSyntax { Parent: ArgumentListSyntax list } && list.Parent == call);
 
             if (lambda?.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax owner } holder
-                || owner.Parent != call
                 || Path(expression, model, token) is not { } path)
                 return null;
 
