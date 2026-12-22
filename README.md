@@ -86,6 +86,33 @@ string document = InContinent(code).ToGraphQLQuery();
 // query($code: String) { countries(filter: { continent: { eq: $code } }) { name continent { name } } }
 ```
 
+### Building one query on another
+
+A query method may start from a call to another, and add to it. Write the part every scenario
+shares once, and let each scenario add its own filters, ordering, page and projection:
+
+```csharp
+[GraphQLQuery]
+private IQueryable<Country> InContinent(string code)
+    => GraphQLQueryable.For<Country>("countries")
+        .Where("filter", (CountryFilter f) => f.Continent == code);
+
+[GraphQLQuery]
+private IQueryable<string> NamesInContinent(string code, int size)
+    => InContinent(code).OrderBy(c => c.Name).Take(size).Select(c => c.Name);
+```
+
+`NamesInContinent(code, 10).ToArrayAsync()` is compiled into one document, as though the whole
+chain had been written in `NamesInContinent`. The base is never called: its chain is read as the
+start of this one, and a base may itself build on another.
+
+What the base is handed has to be one of the calling method's parameters, which stays a variable
+named after that parameter, or a constant, which is written into the document. Two things are
+refused because the document could not say them: a `Where` or `OrderBy` after the base's `Take` or
+`Skip` (the server filters before it pages, whatever order the chain wrote them in), and anything
+but a `Take` or `Skip` after the base's `Select`. A base's `Select` that reads one of the base's
+parameters needs it passed on under the same name, since the projection is copied as written.
+
 ### Where a query is sent
 
 The compiler writes a query's request and its reader, but not how it is sent. It hands both to the
@@ -257,12 +284,14 @@ the same compilation printed the document.
 
 **A chain must be the body of a `[GraphQLQuery]` method returning it.** Written anywhere else it
 has no call to replace — `FGQL017`. Composing a queryable into a local and filtering it later is
-not supported; the whole chain has to be in one place, where the compiler can read it.
+not supported; to share part of a chain, put it in a query method of its own and build on it —
+see [Building one query on another](#building-one-query-on-another).
 
 **The terminal goes straight on the call.** `ByCode(code).FirstAsync()` is compiled; storing the
 call's result, returning it, passing it on, putting an operator between the two
 (`ByCode(code).Take(5).FirstAsync()`), or taking the method as a delegate all reach the real body
-— a queryable nothing can run. `FGQL018` catches each of these at build time, naming which.
+— a queryable nothing can run. An operator you want there belongs in a query method that builds on
+this one. `FGQL018` catches each of these at build time, naming which.
 
 **What you do with the answer is yours.** `(await ByCode(code).ToArrayAsync(token)).Roster()` is
 ordinary code: the compiled part ends at the await, and the rest runs as you wrote it over the

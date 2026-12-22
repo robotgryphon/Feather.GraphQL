@@ -19,7 +19,7 @@ namespace Feather.GraphQL.Linq.Compiler.Folding;
 /// </remarks>
 internal sealed class FoldedChain(
     ChainFacts facts,
-    IMethodSymbol method,
+    ChainLayers layers,
     Page page,
     IReadOnlyDictionary<SyntaxNode, Value> values)
 {
@@ -27,7 +27,13 @@ internal sealed class FoldedChain(
     public ChainFacts Facts { get; } = facts;
 
     /// <summary>The method the chain is the body of, whose parameters are its variables.</summary>
-    public IMethodSymbol Method { get; } = method;
+    public IMethodSymbol Method => Layers.Outermost.Method;
+
+    /// <summary>The methods the chain was written across, when it builds on another query method.</summary>
+    public ChainLayers Layers { get; } = layers;
+
+    /// <summary>The semantic model a node of the chain is read with: the one of the file it was written in.</summary>
+    public SemanticModel ModelFor(SyntaxNode node) => Layers.ModelFor(node);
 
     /// <summary>The page, its size and offset folded and its cursors read off the method.</summary>
     public Page Page { get; } = page;
@@ -70,8 +76,17 @@ internal static class ChainFolder
         SemanticModel model,
         CancellationToken token,
         out Decline? declined)
+        => Fold(facts, ChainLayers.Single(method, model.SyntaxTree.GetRoot(token), model), token, out declined);
+
+    /// <summary>Folds a chain written across one or more methods, or says why it cannot be.</summary>
+    public static FoldedChain? Fold(
+        ChainFacts facts,
+        ChainLayers layers,
+        CancellationToken token,
+        out Decline? declined)
     {
         declined = null;
+        var method = layers.Outermost.Method;
 
         if (Cursors(method, facts.Paging, out string? after, out string? before) is { } cursorProblem)
         {
@@ -81,13 +96,19 @@ internal static class ChainFolder
 
         Value? take = null, skip = null;
 
-        if (facts.HasTake && (take = Fold(facts.TakeValue, method, model, token)) is null)
+        if (Inherited(layers, after, before) is { } cursorLost)
+        {
+            declined = new Decline(cursorLost, null);
+            return null;
+        }
+
+        if (facts.HasTake && (take = Fold(facts.TakeValue, layers, token)) is null)
         {
             declined = new Decline("its page size is not a parameter or a constant", null);
             return null;
         }
 
-        if (facts.HasSkip && (skip = Fold(facts.SkipValue, method, model, token)) is null)
+        if (facts.HasSkip && (skip = Fold(facts.SkipValue, layers, token)) is null)
         {
             declined = new Decline("its page size is not a parameter or a constant", null);
             return null;
@@ -101,12 +122,76 @@ internal static class ChainFolder
         {
             foreach (var expression in predicate.Body.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
             {
-                if (Fold(expression, method, model, token) is { } value)
+                if (Fold(expression, layers, token) is { } value)
                     values[expression] = value;
             }
         }
 
-        return new FoldedChain(facts, method, new Page(take, skip, after, before), values);
+        return new FoldedChain(facts, layers, new Page(take, skip, after, before), values);
+    }
+
+    /// <summary>
+    /// What one expression is as a value, read in whichever method of the chain wrote it.
+    /// </summary>
+    /// <remarks>
+    /// A parameter of a method the chain builds on is whatever its caller handed it, which was
+    /// folded when that call was read — so a base's <c>author</c> is the compiled method's
+    /// <c>$author</c>, or the constant it was called with.
+    /// </remarks>
+    public static Value? Fold(ExpressionSyntax? expression, ChainLayers layers, CancellationToken token)
+    {
+        if (expression is null)
+            return null;
+
+        var layer = layers.Of(expression);
+
+        if (layer.Arguments is not { } arguments)
+            return Fold(expression, layer.Method, layer.Model, token);
+
+        if (Known(layer.Model.GetConstantValue(expression, token)) is { } constant)
+            return constant;
+
+        return expression is IdentifierNameSyntax identifier
+            && layer.Model.GetSymbolInfo(identifier, token).Symbol is IParameterSymbol parameter
+            && arguments.TryGetValue(parameter, out var handed)
+            ? handed
+            : null;
+    }
+
+    /// <summary>
+    /// Why a cursor a base method reads would be lost, or null when none would be.
+    /// </summary>
+    /// <remarks>
+    /// The page is turned by the compiled method's own <c>[EndCursor]</c> and <c>[StartCursor]</c>
+    /// parameters. A base that takes one has to be handed that parameter, or the cursor it was
+    /// written to continue from is not the one the request carries.
+    /// </remarks>
+    private static string? Inherited(ChainLayers layers, string? after, string? before)
+    {
+        foreach (var layer in layers.All.Skip(1))
+        {
+            foreach (var parameter in layer.Method.Parameters)
+            {
+                bool end = HasAttribute(parameter, EndCursor);
+
+                if (!end && !HasAttribute(parameter, StartCursor))
+                    continue;
+
+                string? own = end ? after : before;
+
+                if (own is null
+                    || layer.Arguments?.TryGetValue(parameter, out var handed) != true
+                    || handed is not Parameter forwarded
+                    || forwarded.Name != own)
+                {
+                    return "'" + layer.Method.Name + "' takes its " + (end ? "[EndCursor]" : "[StartCursor]")
+                        + " as '" + parameter.Name + "', so a method building on it has to take one too and "
+                        + "pass it on";
+                }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -227,10 +312,10 @@ internal static class ChainFolder
         }
 
         return null;
-
-        static bool HasAttribute(IParameterSymbol parameter, string name)
-            => parameter.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == name);
     }
+
+    private static bool HasAttribute(IParameterSymbol parameter, string name)
+        => parameter.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == name);
 
     private static readonly SymbolDisplayFormat _signature =
         SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(

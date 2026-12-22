@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using Feather.GraphQL.Linq.Compiler.Folding;
 using Feather.GraphQL.Linq.Compiler.Tree;
@@ -63,6 +64,9 @@ internal static class QueryTokenizer
 
         foreach (var (key, descending) in facts.Ordering)
         {
+            // A key may have been written in a method this one builds on, in a file of its own.
+            model = chain.ModelFor(key);
+
             if (model.GetSymbolInfo(key, token).Symbol is not IMethodSymbol { Parameters.Length: 1 } lambda
                 || key.Body is not ExpressionSyntax body
                 || PathResolver.Resolve(body, lambda.Parameters[0], model, token) is not { } path)
@@ -121,13 +125,25 @@ internal static class QueryTokenizer
         Decline? unshaped = null;
         string shapedType = element.ToDisplayString(_signature);
 
+        // The projection is read where it was written, which may be a method this one builds on.
+        if (facts.Projection is { } written)
+            model = chain.ModelFor(written);
+
         if (facts.Projection is { } lambda)
         {
-            if (ProjectionCopier.Shaper(lambda, chain.Method, model, token, out var refused) is { } shaping)
+            var layer = chain.Layers.Of(lambda);
+            var shaping = ProjectionCopier.Shaper(lambda, layer.Method, model, token, out var refused);
+            var lost = shaping is null ? null : Unforwarded(lambda, layer, model, token);
+
+            if (shaping is { } shaped && lost is null)
             {
                 projection = new Projection(
-                    shaping.Parameter, shaping.Body, ProjectionCopier.Allocation(shaping.Type, "source.Length"));
-                shapedType = shaping.Type.ToDisplayString(_signature);
+                    shaped.Parameter, shaped.Body, ProjectionCopier.Allocation(shaped.Type, "source.Length"));
+                shapedType = shaped.Type.ToDisplayString(_signature);
+            }
+            else if (lost is not null)
+            {
+                unshaped = lost;
             }
             else
             {
@@ -173,6 +189,39 @@ internal static class QueryTokenizer
             unshaped,
             reply is null ? Decline.From(replyRefusal, unreadable) : null,
             direct is null ? Decline.From(directRefusal, unreadable) : null);
+    }
+
+    /// <summary>
+    /// Why a projection written in a method this one builds on cannot be copied, or null when it can.
+    /// </summary>
+    /// <remarks>
+    /// The projection is copied as it was written, naming the parameters of the method it was
+    /// written in, and the replacement declares the compiled method's. So each one it reads has to
+    /// be handed on as the compiled method's parameter of the same name — anything else would be a
+    /// name with nothing behind it in the copy.
+    /// </remarks>
+    private static Decline? Unforwarded(
+        LambdaExpressionSyntax projection, ChainLayer layer, SemanticModel model, CancellationToken token)
+    {
+        if (layer.Arguments is not { } arguments)
+            return null;
+
+        foreach (var identifier in projection.Body.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        {
+            if (model.GetSymbolInfo(identifier, token).Symbol is not IParameterSymbol parameter
+                || !arguments.TryGetValue(parameter, out var handed))
+                continue;
+
+            if (handed is Parameter forwarded && forwarded.Name == parameter.Name)
+                continue;
+
+            return new Decline(
+                "the Select in '" + layer.Method.Name + "' reads its parameter '" + parameter.Name
+                + "', and the projection is copied as written — pass it on as a parameter of the same name",
+                LocationInfo.From(identifier.GetLocation()));
+        }
+
+        return null;
     }
 
     /// <summary>
