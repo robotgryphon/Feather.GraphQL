@@ -42,11 +42,13 @@ internal readonly record struct FilterStep(string Json, int Hole);
 /// </param>
 /// <param name="Holes">The values to fill, in the order they are written.</param>
 /// <param name="Writable">Whether every name in it can be written into a document unquoted.</param>
+/// <param name="Raw">Whether the author wrote it as GraphQL, so that it has no form but the literal.</param>
 internal sealed record PrintedFilter(
     IReadOnlyList<FilterStep> Steps,
     IReadOnlyList<FilterStep> Literal,
     IReadOnlyList<FilterHole> Holes,
-    bool Writable)
+    bool Writable,
+    bool Raw = false)
 {
     /// <summary>Whether this filter can be written into the document rather than passed whole.</summary>
     /// <remarks>
@@ -95,11 +97,16 @@ internal static class FilterPrinter
     /// <param name="Nested">
     /// For a quantifier, the condition on one element, written as the operation's object.
     /// </param>
+    /// <param name="Filters">For an <c>and</c> or <c>or</c> list, the filters written in it.</param>
     private sealed record Clause(
-        IReadOnlyList<string> Path, string Operation, Constant? Fixed, FilterHole? Hole, List<Clause>? Nested = null);
+        IReadOnlyList<string> Path, string Operation, Constant? Fixed, FilterHole? Hole, List<Clause>? Nested = null,
+        List<List<Clause>>? Filters = null);
 
     public static PrintedFilter Print(FilterAnd filter)
     {
+        if (filter.Terms.Count == 1 && filter.Terms[0] is FilterRaw raw)
+            return Written(raw);
+
         var clauses = Clauses(filter);
 
         var steps = new StepBuilder();
@@ -116,6 +123,32 @@ internal static class FilterPrinter
         literal.Const(" }");
 
         return new PrintedFilter(steps.Steps, literal.Steps, holes, writable);
+    }
+
+    /// <summary>A filter the author wrote: their text, with a hole for each parameter it names.</summary>
+    private static PrintedFilter Written(FilterRaw raw)
+    {
+        var literal = new StepBuilder();
+        var holes = new List<FilterHole>();
+
+        foreach (var part in raw.Parts)
+        {
+            if (part.Parameter is not { } parameter)
+            {
+                literal.Const(part.Text);
+                continue;
+            }
+
+            literal.Hole(holes.Count);
+            holes.Add(part.Each
+                ? new FilterHole(parameter.Name, parameter.Name, parameter.Scalar,
+                    new FilterRepeat("", "", OfFilters: false, part.Enum))
+                : new FilterHole(
+                    part.Enum is { } naming ? EnumSwitch(naming, parameter.Name) : parameter.Name,
+                    parameter.Name, parameter.Scalar));
+        }
+
+        return new PrintedFilter([], literal.Steps, holes, Writable: true, Raw: true);
     }
 
     private static List<Clause> Clauses(FilterAnd filter)
@@ -165,6 +198,18 @@ internal static class FilterPrinter
                 case FilterQuantified quantified:
                     clauses.Add(new Clause(quantified.Path, quantified.Quantifier, null, null, Clauses(quantified.Element)));
                     break;
+
+                // { "or": [{ "genre": { "eq": "sf" } }, { "pages": { "lt": 200 } }] }: each is a
+                // filter of its own, on the same type as this one.
+                case FilterList list:
+                {
+                    var filters = new List<List<Clause>>();
+                    foreach (var each in list.Filters)
+                        filters.Add(Clauses(each));
+
+                    clauses.Add(new Clause([list.Combinator], "", null, null, Filters: filters));
+                    break;
+                }
             }
         }
 
@@ -285,6 +330,31 @@ internal static class FilterPrinter
                 continue;
             }
 
+            if (clause.Filters is { } filters)
+            {
+                steps.Const("[");
+                literal.Const("[");
+
+                for (int i = 0; i < filters.Count; i++)
+                {
+                    steps.Separated(i);
+                    literal.Separated(i, ", ");
+
+                    steps.Const("{");
+                    literal.Const("{ ");
+
+                    Write(steps, literal, filters[i], prefix: [], depth: 0, holes, ref writable);
+
+                    steps.Const("}");
+                    literal.Const(" }");
+                }
+
+                steps.Const("]");
+                literal.Const("]");
+
+                continue;
+            }
+
             if (clause.Path.Count > depth + 1)
             {
                 var deeper = new List<string>(prefix) { segment };
@@ -378,11 +448,12 @@ internal static class FilterPrinter
     /// <summary>Whether every name this clause writes is one a document can carry unquoted.</summary>
     /// <remarks>
     /// A repeated clause writes only <c>and</c> into the document; the names inside each element
-    /// travel in the payload, as JSON, where anything goes.
+    /// travel in the payload, as JSON, where anything goes. A list's filters are each checked as
+    /// they are written.
     /// </remarks>
     private static bool Writable(Clause clause)
     {
-        if (clause.Hole is { Each.OfFilters: true })
+        if (clause.Hole is { Each.OfFilters: true } || clause.Filters is not null)
             return true;
 
         foreach (string segment in clause.Path)

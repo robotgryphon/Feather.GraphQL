@@ -329,7 +329,7 @@ internal static class QueryPlanner
             // cost analyser sees is then the filter itself rather than an opaque input object.
             string filterInput = options.FilterInput ?? tree.Element + "FilterInput";
 
-            if (options.InlineFilter && filter.CanInline)
+            if (filter.Raw || (options.InlineFilter && filter.CanInline))
                 arguments.Add((names.Filter, Inline(filter, filterInput, Declare)));
             else
                 Bind(names.Filter, filterInput, Bound.Filter);

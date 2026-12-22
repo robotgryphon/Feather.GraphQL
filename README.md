@@ -268,13 +268,44 @@ caller applies to the call. Everything between is from this table; anything else
 
 | Method                           | Effect on the document                                           | Notes                                                                                                       |
 | -------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Where(p => …)`                  | `where: …`, a filter input built  from the element's own fields | Conjunctions of comparisons on member paths. A `bool` member alone is `eq: true`, negated `eq: false`.      |
+| `Where(p => …)`                  | `where: …`, a filter input built  from the element's own fields | Comparisons on member paths, joined with `&&` and `\|\|`. A `bool` member alone is `eq: true`, negated `eq: false`. |
 | `Where("arg", (TFilter f) => …)` | `arg: …`, a filter input of **your** shape                        | For when the schema's filter type is not the element's. The argument name is yours.                         |
+| `Where("{ … }")`                 | `where: { … }`, exactly as you wrote it                          | For a filter LINQ cannot say. A constant, and the only `Where` in the chain. [More](#a-filter-linq-cannot-say). |
 | `OrderBy` / `OrderByDescending`  | `order: $order` — `[{"field":"ASC"}]`                            | Keys and directions are known at build time, so the whole argument is a **constant**, not a variable value. |
 | `ThenBy` / `ThenByDescending`    | appends to the same array                                        | Order of keys is the order you wrote them.                                                                  |
 | `Select(c => …)`                 | **becomes the selection set**                                    | Only the fields you project are requested. The last `Select` wins.                                          |
 | `Take(n)`                        | `take: n`, or `first: n` under cursor paging                     | A literal or a `const` is written into the document; only a value the method was handed binds a variable.   |
 | `Skip(n)`                        | `skip: n`                                                        | Same rule. Not available under cursor paging — there is no offset to skip to.                               |
+
+`||` becomes HotChocolate's `or:` list, and nests with `&&` as deeply as you write it, inside `Any`
+and `All` included. Every value still gets a variable of its own:
+
+```csharp
+.Where(b => b.InPrint && (b.Title == term || b.Author.Name == term || b.Price < budget))
+// where: { inPrint: { eq: true }, or: [{ title: { eq: $term } }, { author: { name: { eq: $term } } }, { price: { lt: $budget } }] }
+```
+
+`&&` needs no list until two conditions repeat an operation on one field, which one object cannot
+hold; the repeat goes in `and:`. So `b.Title != a && b.Title != c` is
+`{ title: { neq: $a }, and: [{ title: { neq: $c } }] }`. HotChocolate has neither list on the elements
+of a list of numbers, dates, flags or enums, so `b.Scores.Any(s => s == 1 || s == 2)` is `FGQL015`.
+
+#### A filter LINQ cannot say
+
+When no predicate says it, write the filter yourself, as GraphQL. A `$name` in it is the method's
+parameter of that name, and is sent as a variable like any other value:
+
+```csharp
+[GraphQLQuery]
+private static IQueryable<Book> Search(string term)
+    => GraphQLQueryable.For<Book>("books").Where("{ title: { contains: $term } }");
+// query($term: String) { books(where: { title: { contains: $term } }) { … } }
+```
+
+`Where("filter", "{ … }")` names the argument too. The string has to be a constant, because it is part
+of the document, and it is the whole filter: any other `Where` in the chain is `FGQL015`. The compiler
+checks that its braces, brackets and strings close and that every `$name` is a parameter it can
+declare. Field and operation names are yours to get right; the server is the first to read them.
 
 ### Ending the chain
 

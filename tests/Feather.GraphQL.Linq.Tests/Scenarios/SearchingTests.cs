@@ -616,16 +616,20 @@ public class SearchingTests
     }
 
     /// <summary>
-    /// Two <c>Any</c> over one collection are two separate elements, which only an explicit
-    /// <c>and:</c> list could say, so they are refused rather than merged into one.
+    /// Two <c>Any</c> over one collection are two separate elements, so the second goes in an
+    /// <c>and:</c> list rather than being merged into the first.
     /// </summary>
     [Test]
-    public void Two_anys_over_the_same_reviews_are_refused()
-        => CompiledQueryAssert.Declines(
-            new CompiledQuery(GraphQLQueryable.For<Book>("books")
-                .Where(b => b.Reviews.Any(r => r.Rating == 5))
-                .Where(b => b.Reviews.Any(r => r.Reviewer == "Ursula"))),
-            says: "its predicate is outside the shape the compiler prints");
+    public void Two_anys_over_the_same_reviews_are_an_and_list()
+    {
+        var query = new CompiledQuery(GraphQLQueryable.For<Book>("books")
+            .Where(b => b.Reviews.Any(r => r.Rating == 5))
+            .Where(b => b.Reviews.Any(r => r.Reviewer == "Ursula")));
+
+        Assert.That(query.Document, Is.EqualTo(
+            "query { books(where: { reviews: { some: { rating: { eq: 5 } } }, "
+            + "and: [{ reviews: { some: { reviewer: { eq: \"Ursula\" } } } }] }) { " + Fields + " } }"));
+    }
 
     /// <summary>
     /// A negated <c>All</c> has no operation of its own in the dialect, so it is refused.

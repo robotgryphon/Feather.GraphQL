@@ -50,6 +50,10 @@ internal sealed class ChainFacts
     /// not, so anything reading <see cref="Predicates"/> has to decline.
     /// </remarks>
     public bool HasOpaquePredicate;
+
+    /// <summary>The filter written out as a string, when the chain gave one instead of a predicate.</summary>
+    /// <remarks>It is the whole filter, so a chain with one has no other <c>Where</c>.</remarks>
+    public ExpressionSyntax? RawFilter;
     public bool HasOrdering;
     public bool HasSkip;
     public bool HasTake;
@@ -451,9 +455,24 @@ internal static class QueryChainReader
             }
 
             bool written = false;
+            bool filtered = facts.HasFilter;
 
-            foreach (var argument in call.ArgumentList.Arguments)
+            for (int i = 0; i < call.ArgumentList.Arguments.Count; i++)
             {
+                var argument = call.ArgumentList.Arguments[i];
+                string? parameter = argument.NameColon?.Name.Identifier.ValueText
+                    ?? (i < op.Parameters.Length ? op.Parameters[i].Name : null);
+
+                if (parameter == "filter")
+                {
+                    if (filtered)
+                        return Alone(call, refusals);
+
+                    facts.RawFilter = argument.Expression;
+                    written = true;
+                    continue;
+                }
+
                 if (argument.Expression is LambdaExpressionSyntax lambda)
                 {
                     facts.Predicates.Add(lambda);
@@ -478,6 +497,9 @@ internal static class QueryChainReader
                 }
             }
 
+            if (filtered && facts.RawFilter is not null)
+                return Alone(call, refusals);
+
             facts.HasFilter = true;
 
             // A predicate handed in rather than written at the call is one there is no syntax to
@@ -500,6 +522,9 @@ internal static class QueryChainReader
         switch (op.Name)
         {
             case "Where":
+                if (facts.RawFilter is not null)
+                    return Alone(call, refusals);
+
                 facts.HasFilter = true;
                 Predicate(facts, call);
                 return Step.Applied;
@@ -591,6 +616,16 @@ internal static class QueryChainReader
         }
 
         return null;
+    }
+
+    /// <summary>Refuses a second <c>Where</c> in a chain where either one is a string.</summary>
+    private static Step Alone(InvocationExpressionSyntax call, Refusals refusals)
+    {
+        refusals.Note(Named(call),
+            "a Where given its filter as a string is the whole filter, so it has to be the only Where in "
+            + "the chain — move every condition into the string, or write them all as predicates");
+
+        return Step.Decline;
     }
 
     /// <summary>The name of the operator being called, which is what a message is about.</summary>

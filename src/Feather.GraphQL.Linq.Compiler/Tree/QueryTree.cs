@@ -66,11 +66,13 @@ internal sealed record ArgumentNames(
     string Before = "before");
 
 /// <summary>
-/// A filter: the comparisons it is a conjunction of, in the order they were written.
+/// A filter: the conditions it is a conjunction of, in the order they were written.
 /// </summary>
 /// <remarks>
-/// Only a conjunction, because that is the only shape the filter dialect can be certain of. The
-/// order is the source's, and it is load-bearing: it is the order the variables are numbered in.
+/// Always a conjunction, because that is what one filter object is; alternatives are a condition
+/// of it, <see cref="FilterList"/>. No two conditions are written as the same member — ones that
+/// would be are in an <c>and</c> list at the end. The order is otherwise the source's, and it is
+/// load-bearing: it is the order the variables are declared in.
 /// </remarks>
 internal sealed record FilterAnd(EquatableArray<FilterNode> Terms);
 
@@ -125,6 +127,27 @@ internal sealed record FilterSuperset(EquatableArray<string> Path, Parameter Val
 /// itself, which is how a list of scalars is filtered.
 /// </param>
 internal sealed record FilterQuantified(EquatableArray<string> Path, string Quantifier, FilterAnd Element) : FilterNode;
+
+/// <summary>
+/// <c>a || b</c>, or conditions that cannot share one object: a list of whole filters.
+/// </summary>
+/// <param name="Combinator">The dialect's name for how they combine: <c>or</c> or <c>and</c>.</param>
+/// <param name="Filters">The filters, each on the same type this is a condition of.</param>
+internal sealed record FilterList(string Combinator, EquatableArray<FilterAnd> Filters) : FilterNode;
+
+/// <summary>
+/// A whole filter the author wrote as GraphQL, for what no predicate can say. Always the only
+/// condition of its filter.
+/// </summary>
+/// <param name="Parts">Its text and the parameters it names, in the order they are written.</param>
+internal sealed record FilterRaw(EquatableArray<RawPart> Parts) : FilterNode;
+
+/// <summary>One run of a filter written as GraphQL: text, or a parameter it reads.</summary>
+/// <param name="Text">The text, when this is some.</param>
+/// <param name="Parameter">The parameter, its scalar the type its variable is declared as.</param>
+/// <param name="Each">Whether the parameter is a list, written one element at a time.</param>
+/// <param name="Enum">How the parameter's enum values are named on the wire, when it has them.</param>
+internal sealed record RawPart(string Text, Parameter? Parameter = null, bool Each = false, EnumNaming? Enum = null);
 
 /// <summary>One ordering key.</summary>
 internal sealed record OrderKey(EquatableArray<string> Path, bool Descending);
@@ -243,8 +266,16 @@ internal static class QueryTreePrinter
             FilterSuperset superset => string.Join(".", superset.Path) + " has all " + Of(superset.Values),
             FilterQuantified quantified => string.Join(".", quantified.Path) + " " + quantified.Quantifier + " ("
                 + string.Join(" and ", quantified.Element.Terms.Select(Term)) + ")",
+            FilterList list => "(" + string.Join(" " + list.Combinator + " ", list.Filters.Select(Alternative)) + ")",
+            FilterRaw raw => string.Concat(raw.Parts.Select(p => p.Parameter is { } read ? "$" + read.Name : p.Text)),
             _ => node.ToString()
         };
+
+    /// <summary>One filter of a list, in parentheses when it is more than one condition.</summary>
+    private static string Alternative(FilterAnd filter)
+        => filter.Terms.Count == 1
+            ? Term(filter.Terms[0])
+            : "(" + string.Join(" and ", filter.Terms.Select(Term)) + ")";
 
     /// <summary>A path as the tree prints it; the element itself, inside a quantifier, is <c>it</c>.</summary>
     private static string Named(EquatableArray<string> path)
