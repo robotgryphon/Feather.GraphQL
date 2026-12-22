@@ -40,6 +40,7 @@ internal sealed class CompiledQuery
     private readonly Type _element;
     private readonly List<(string Declaration, string Name, object? Value)> _variables = [];
     private readonly List<string> _members = [];
+    private readonly List<(string Type, string Name, object? Value)> _locals = [];
     private string _terminal = "ToArrayAsync(default)";
     private string _reply = """{"data":null}""";
     private bool _accepts = true;
@@ -99,6 +100,17 @@ internal sealed class CompiledQuery
     /// </remarks>
     public CompiledQuery Variable<T>(T value, [CallerArgumentExpression(nameof(value))] string name = "")
         => Add(Name(typeof(T)) + " " + Identifier(name), value);
+
+    /// <summary>
+    /// A local of the method that calls the query, which operators written at the call read — not a
+    /// parameter of the query method.
+    /// </summary>
+    public CompiledQuery Local<T>(T value, [CallerArgumentExpression(nameof(value))] string name = "")
+    {
+        _locals.Add((Name(typeof(T)), Identifier(name), value));
+
+        return Reset();
+    }
 
     /// <summary>The cursor a forward page continues after.</summary>
     public CompiledQuery EndCursor(string? value, [CallerArgumentExpression(nameof(value))] string name = "")
@@ -292,7 +304,9 @@ internal sealed class CompiledQuery
     {
         string parameters = string.Join(", ", _variables.Select(v => v.Declaration));
         string arguments = string.Join(", ", _variables.Select(v => v.Name));
-        string invoke = string.Concat(_variables.Select(v => ", " + Plain(v.Declaration)));
+        string invoke = string.Concat(_variables.Select(v => ", " + Plain(v.Declaration)))
+            + string.Concat(_locals.Select(l => ", " + l.Type + " __" + l.Name));
+        string locals = string.Concat(_locals.Select(l => l.Type + " " + l.Name + " = __" + l.Name + ";\n        "));
 
         return $$"""
             using System;
@@ -320,6 +334,7 @@ internal sealed class CompiledQuery
                 public static object Invoke(StringAcceptor acceptor{{invoke}})
                 {
                     {{(_accepts ? "_acceptor = acceptor;" : "_ = acceptor;")}}
+                    {{locals}}
 
                     return Query({{arguments}}).{{_terminal}};
                 }
@@ -432,7 +447,7 @@ internal sealed class CompiledQuery
             var invoke = context.LoadFromStream(image).GetType("Snippet")!
                 .GetMethod("Invoke", BindingFlags.Public | BindingFlags.Static)!;
 
-            return invoke.Invoke(null, [acceptor, .. _variables.Select(v => v.Value)]);
+            return invoke.Invoke(null, [acceptor, .. _variables.Select(v => v.Value), .. _locals.Select(l => l.Value)]);
         }
         finally
         {

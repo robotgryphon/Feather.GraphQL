@@ -274,7 +274,8 @@ internal static class QueryChainReader
         while (current.Parent is ParenthesizedExpressionSyntax inner && inner != body)
             current = inner;
 
-        while (current.Parent is MemberAccessExpressionSyntax access
+        while (current != body
+               && current.Parent is MemberAccessExpressionSyntax access
                && access.Expression == current
                && access.Parent is InvocationExpressionSyntax call)
         {

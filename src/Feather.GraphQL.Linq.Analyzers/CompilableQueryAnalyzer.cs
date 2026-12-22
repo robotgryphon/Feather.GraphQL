@@ -103,6 +103,26 @@ public sealed class CompilableQueryAnalyzer : DiagnosticAnalyzer
         if (context.SemanticModel.GetSymbolInfo(next, context.CancellationToken).Symbol is not IMethodSymbol applied)
             return;
 
+        // Filtering, ordering, projecting and paging may be written at the call too: they are
+        // compiled into this call's own query, as long as a terminal follows them there.
+        while (CompiledQueryGenerator.IsSiteOperator(applied)
+               && next.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax following } onward
+               && onward.Expression == next
+               && context.SemanticModel.GetSymbolInfo(following, context.CancellationToken).Symbol is IMethodSymbol then)
+        {
+            access = onward;
+            next = following;
+            applied = then;
+        }
+
+        if (CompiledQueryGenerator.IsSiteOperator(applied))
+        {
+            Report(context, access.Name, method,
+                $"'{applied.Name}' is applied to the call but no terminal follows it there, so nothing "
+                + "runs the query — await one, such as ToArrayAsync, on the end of the chain");
+            return;
+        }
+
         if (!CompiledQueryGenerator.IsTerminal(applied))
         {
             Report(context, access.Name, method,

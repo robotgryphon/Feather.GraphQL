@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Feather.GraphQL.Linq.Compiler.Tree;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Feather.GraphQL.Linq.Compiler.Folding;
 
@@ -22,11 +23,16 @@ namespace Feather.GraphQL.Linq.Compiler.Folding;
 /// What each parameter was handed by the layer above, already folded; null for the method being
 /// compiled, whose parameters are the query's variables.
 /// </param>
+/// <param name="Capture">
+/// For the operators written where the method is called, rather than in a method: what a value
+/// read there is, since it is neither a parameter nor anything the build knows. Null for a method.
+/// </param>
 internal sealed record ChainLayer(
     IMethodSymbol Method,
     SyntaxNode Declaration,
     SemanticModel Model,
-    IReadOnlyDictionary<IParameterSymbol, Value>? Arguments)
+    IReadOnlyDictionary<IParameterSymbol, Value>? Arguments,
+    Func<ExpressionSyntax, Value?>? Capture = null)
 {
     /// <summary>Whether a node was written in this method.</summary>
     public bool Holds(SyntaxNode node)
@@ -38,7 +44,14 @@ internal sealed class ChainLayers
 {
     private readonly List<ChainLayer> _layers;
 
-    public ChainLayers(IEnumerable<ChainLayer> layers) => _layers = [.. layers];
+    public ChainLayers(IEnumerable<ChainLayer> layers, ChainLayer? site = null)
+    {
+        _layers = [.. layers];
+        Site = site;
+    }
+
+    /// <summary>The operators written where the method is called, when there are any.</summary>
+    public ChainLayer? Site { get; }
 
     /// <summary>A chain written in one method, as every chain was before one could build on another.</summary>
     public static ChainLayers Single(IMethodSymbol method, SyntaxNode declaration, SemanticModel model)
@@ -52,7 +65,9 @@ internal sealed class ChainLayers
 
     /// <summary>The method a node was written in; the compiled one when it is none of them.</summary>
     public ChainLayer Of(SyntaxNode node)
-        => _layers.FirstOrDefault(layer => layer.Holds(node)) ?? _layers[0];
+        => Site is { } site && site.Holds(node)
+            ? site
+            : _layers.FirstOrDefault(layer => layer.Holds(node)) ?? _layers[0];
 
     /// <summary>The semantic model to read a node with.</summary>
     public SemanticModel ModelFor(SyntaxNode node) => Of(node).Model;
